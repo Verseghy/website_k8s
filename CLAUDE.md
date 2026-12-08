@@ -174,10 +174,16 @@ if one blocks legitimate work, stop and ask the maintainer.
    delimiter the hook cannot know (`<<$(...)`, a quote that does not close
    on the line) makes the rest of the command count both as its body and
    as commands. A `<<` in arithmetic (`((n<<2))`, `$((1<<2))`) or in a
-   parameter expansion (`${x//<</y}`) is no heredoc and hides nothing. What
-   a subshell or brace group prints (`{ echo ...; } | sh`) and
-   `< <(echo ...)` count as piped text. It blocks `kubectl`; force deletion
-   (`--force` on `oc delete` or `oc replace`, or with `--grace-period=0`);
+   parameter expansion (`${x//<</y}`) is no heredoc and hides nothing. A
+   redirection, in any of bash's forms and at any place, is no word of the
+   command, so `oc delete 2>/dev/null pvc data` counts as
+   `oc delete pvc data`. What a subshell or brace group, an `if`, a `case`
+   or a loop prints (`{ echo ...; } | sh`, `done | sh`) and `< <(echo ...)`
+   count as piped text, and an `echo` or `printf` counts after a shell
+   keyword (`if true; then echo ... | sh; fi`) and after `env`, `sudo` and
+   the other words that run a command, too. It blocks `kubectl`; force
+   deletion (`--force` on `oc delete` or `oc replace`, or with
+   `--grace-period=0`);
    `oc delete` of a PVC, PV, Application, ApplicationSet, namespace or
    project, also when its arguments come from an `oc get` of one through
    `$(...)`, `xargs` or `-f -`, and every `oc delete --raw`;
@@ -280,6 +286,8 @@ review. Neither layer covers:
   stdin readings: a `cat` here-string inside a group whose output is piped
   on (`{ cat <<< '...'; } | oc exec -i <pod> -- sh`), and a heredoc inside a
   group whose closing `)` or `}` is not on the line after the body;
+- some command names with a backslash inside them, and a command name that
+  is split over two lines;
 - a Redis client patched into an existing pod spec (an `oc patch deploy ...`
   that sets a container's command, `oc set probe ... -- redis-cli ...`,
   `oc set deployment-hook ... -- redis-cli ...`), which the workload's next
