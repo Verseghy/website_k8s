@@ -413,6 +413,13 @@ The hook also blocks a little too much, which fails safe:
 - an option value with blanks of `oc run` or `oc create` can make the hook
   take another word for the pod's name, so
   `oc run --env 'X=a b' redis-cli --image=redis` is blocked;
+- where the hook cannot tell which value of a database variable a command
+  gets (after a subshell, a pipeline, a background command or a `NAME=value`
+  argument), it checks every possible one, the environment's included, so
+  `(export PGHOST=db.example.com); psql` and
+  `echo PGHOST=db.example.com; psql` are blocked. A value set for one plain
+  command counts only for that command: to set it for several, `export` it
+  or repeat it before each one;
 - every word after `artisan` that is not an option counts as its command name,
   so `php artisan help migrate:fresh` is blocked too, and a sea-orm-cli wipe
   subcommand counts whatever options follow it, so
