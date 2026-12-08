@@ -38,6 +38,11 @@
 # the operator's builds-1.9 and main branches and would be pruned silently
 # (website_k8s#29). It applies to every build that uses this strategy. Keep it
 # when re-syncing with the operator strategy after an upgrade.
+#
+# Evictions: the hub's descheduler moves pods off a busy node, and a build makes
+# its node busy. Shipwright copies the annotations of a strategy to the build
+# pod, and the descheduler honours prefer-no-eviction there
+# (noEvictionPolicy: Mandatory), so it leaves running builds alone.
 apiVersion: shipwright.io/v1beta1
 kind: BuildStrategy
 spec:
@@ -365,5 +370,7 @@ spec:
       name: trusted-ca
       overridable: true
 metadata:
+  annotations:
+    descheduler.alpha.kubernetes.io/prefer-no-eviction: 'true'
   name: buildah-ubi9
   namespace: verseghy
