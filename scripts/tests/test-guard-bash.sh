@@ -67,14 +67,17 @@
 #   string or a comment, which is no heredoc and hides nothing; what a
 #   subshell or brace group pipes on, and `< <(...)`; the command string of
 #   env -S, percent-encoded parameter names in a database URI and variables
-#   set for one command, each with harmless uses; the commit, PR and
-#   search texts that only mention a blocked command; the gaps that stay
-#   open (oc attach and an image whose entrypoint is a Redis client among
-#   them) and the false positive of a title that names oc run or oc apply,
-#   pinned; resource arguments with an empty type, which must not crash the
-#   checks; allowed commands; a missing jq; and the cost of long commands, a
-#   patch line full of YAML comments, a long inline manifest and many
-#   heredocs included.
+#   set for one command, each with harmless uses; redirections of every
+#   form and at any place, which are no words of the command, and the text
+#   of an echo or printf after a shell keyword, env and the other runner
+#   words, and of a whole if, case or loop that is piped, each with harmless
+#   uses too; the commit, PR and search texts that only mention a blocked
+#   command; the gaps that stay open (oc attach and an image whose entrypoint
+#   is a Redis client among them) and the false positive of a title that
+#   names oc run or oc apply, pinned; resource arguments with an empty type,
+#   which must not crash the checks; allowed commands; a missing jq; and the
+#   cost of long commands, a patch line full of YAML comments, a long inline
+#   manifest, many heredocs and many redirections included.
 #
 # Origin
 #   Adapted, with its fixtures and .claude/settings.json, from
@@ -3575,6 +3578,266 @@ else
   report fail "a NUL in the command does not forge a scope marker" "  exit $status; stderr: $(cat "$work/err")"
 fi
 
+# ------------------------------------------------------------- every check: redirections are no words of a command
+
+# Every form of bash's grammar, between the words of a command that is blocked
+# without it. The same redirection on a harmless command changes nothing.
+for redirection in '>log' '> log' '>>log' '>|log' '&>log' '&>>log' '>&log' '>& log' '2>/dev/null' '2>&1' '2>&-' '>& -' '2>&1-' \
+  '<in' '<>in' '3<in' '<&3' '2>&"$fd"' '{fd}>log' '{fds[1]}>log' '{fd}>&-' '>2026-12-08.log' '>&1.log' '>"my log"' ">'a b'c" '>$LOG' \
+  '>$(date +%F).log' '>/tmp/$(date +%F)-$(hostname).log' '>`date`.log' '>/tmp/`date +%F`.log' '> >(tee log)' '2> >(grep -v x >&2)' \
+  '>$(date +%F)#1' '>`date`#1' '>${LOG:-my log}' '>>"a"${LOG:-${X:-b c} d;e}.log' '2>$LOG${X:-a b}$(date).log' '>$[1 + 2].log' '<<<${x:-a b}' \
+  '< <(true)' '<<< x' '<<<x' '3<<<"$x"' '>log 2>&1 </dev/null'; do
+  blocks "oc delete $redirection pvc data"
+  allows "oc delete $redirection pod web-0"
+done
+for operator in "<<EOF" "<<-EOF" "0<<EOF" "{fd}<<'EOF'" "{fds[1]}<<EOF" '<<\EOF'; do
+  blocks "oc delete $operator pvc data"$'\nx\nEOF'
+  allows "oc delete $operator pod web-0"$'\nx\nEOF'
+done
+
+# At any place: before the command, between an assignment and the command,
+# glued to a word, and between the words that name the command, for each kind
+# of check.
+blocks '2>/dev/null kubectl get pods'
+blocks 'PAGER= >log kubectl get pods'
+blocks '>log PAGER= kubectl get pods'
+blocks 'if 2>/dev/null kubectl get pods; then true; fi'
+blocks 'oc>log delete pvc data'
+blocks 'oc delete>log pvc data'
+blocks 'oc 2>/dev/null delete pvc data'
+blocks 'oc delete 2>/dev/null --force pod web-0'
+blocks 'argocd app 2>/dev/null delete website'
+blocks 'app-cli db 2>/dev/null reset'
+blocks 'php artisan 2>/dev/null migrate:fresh'
+blocks 'sea-orm-cli migrate 2>&1 >log fresh'
+blocks "oc >log patch pvc data -p '{\"metadata\":{\"finalizers\":null}}'"
+blocks 'psql -h >log db.example.org'
+blocks "DATABASE_URL=$remote_pg 2>/dev/null sea-orm-cli migrate up"
+blocks 'oc 2>/dev/null port-forward svc/postgres 5432'
+blocks 'oc >log exec pg-0 -- psql'
+blocks "parallel 'oc 2>/dev/null exec {} -- psql' ::: a b"
+blocks 'oc >log run tmp --image=redis -- redis-cli flushall'
+
+# And between the parts of a command that runs another one.
+blocks "bash -c 2>/dev/null 'oc delete ns web'"
+blocks "bash -c >log -- 'oc delete ns web'"
+blocks "env -S 2>/dev/null 'oc delete ns web'"
+blocks "env -S 'bash -s' <<< \$(echo 'oc delete ns web')"
+blocks '2>/dev/null $(echo oc) delete ns web'
+blocks '>log "$(echo oc)" delete ns web'
+blocks "xargs oc 2>/dev/null delete <<< 'ns web'"
+blocks "<<< 'oc delete ns web' bash"
+blocks "< <(echo 'oc delete ns web') bash"
+blocks "< <(echo 'oc delete ns web') source /dev/stdin"
+blocks ". /dev/stdin <<< 'oc delete ns web'"
+allows "source ./lib.sh <<< 'oc delete ns web'"
+blocks "oc exec -i pg-0 -- sh 0< <(echo psql)"
+blocks "oc run -i tmp --image=redis <<< 'kubectl get pods' -- sh"
+blocks "( echo 'oc delete ns web' ) 2> >(cat >&2) | sh"
+blocks "{ echo 'oc delete ns web'; } 2>\$(echo err) | sh"
+blocks $'bash>log <<\'EOF\'\noc delete ns web\nEOF'
+blocks $'bash</dev/stdin <<\'EOF\'\noc delete ns web\nEOF'
+blocks $'cat <<\'EOF\' | 2>/dev/null $SHELL\noc delete ns web\nEOF'
+blocks $'oc 2>&1 exec -i pg-0 -- sh <<\'EOF\'\npsql\nEOF'
+blocks $'oc >$(date).log exec -i pg-0 -- sh <<\'EOF\'\npsql\nEOF'
+blocks $'oc >$(date)#1 exec -i pg-0 -- sh <<\'EOF\'\npsql\nEOF'
+blocks $'oc >${LOG:-a;b} exec -i pg-0 -- sh <<\'EOF\'\npsql\nEOF'
+blocks $'xargs>log oc <<\'EOF\'\ndelete ns web\nEOF'
+blocks $'oc>log apply -f - <<\'EOF\'\nargocd.argoproj.io/deletion-approved: now\nEOF'
+
+# A target still runs the commands inside it.
+blocks '> $(oc delete ns web)'
+blocks 'ls 2>"$(oc delete ns web)"'
+blocks '2>"$(oc delete ns web)"'
+blocks 'cat <<< "$(oc delete ns web)"'
+blocks 'ls > >(oc delete ns web)'
+blocks 'ls >${LOG:-a "$(oc delete ns web)"}'
+
+# A `#` right after a substitution belongs to the word. Anywhere else after a
+# parenthesis or a blank it starts a comment.
+blocks 'echo $(date)#1; oc delete ns web'
+blocks 'echo `date`#1 $(date)#2; oc delete ns web'
+allows 'echo $(date) # oc delete ns web'
+allows '(true)# oc delete ns web'
+
+# The words in the ${...} of an argument still count one by one.
+blocks 'oc delete >&1 ${X:-a pvc/data}'
+blocks 'oc delete pod web-0 >${LOG:-log} ${X:-a pvc/data}'
+
+# The echo or printf output of a substitution in a here-string is a part of
+# its text, for every reader.
+for text in "\$(echo 'TEXT')" "\`echo 'TEXT'\`" "\"\$(printf 'TEXT')\"" "\"\`echo 'TEXT'\`\"" "\$(true; env echo 'TEXT')"; do
+  blocks "bash <<< ${text/TEXT/oc delete ns web}"
+  blocks "env bash <<< ${text/TEXT/oc delete ns web}"
+  blocks "<<< ${text/TEXT/oc delete ns web} sudo bash"
+  blocks "cat <<< ${text/TEXT/oc delete ns web} | bash"
+  blocks "oc exec -i pg-0 -- sh <<< ${text/TEXT/psql}"
+  blocks "oc run -i tmp --image=redis -- sh <<< ${text/TEXT/redis-cli flushall}"
+  blocks "oc apply -f - <<< ${text/TEXT/argocd.argoproj.io\/deletion-approved: now}"
+  blocks "sudo oc patch pvc x --patch-file /dev/stdin <<< ${text/TEXT/{\"metadata\":{\"finalizers\":null\}\}}"
+  blocks "xargs oc delete <<< ${text/TEXT/ns web}"
+  blocks "xargs oc delete <<< ${text/TEXT/pvc\/data}"
+  blocks "xargs argocd app <<< ${text/TEXT/delete website}"
+  blocks "xargs env <<< ${text/TEXT/kubectl}"
+  allows "env bash <<< ${text/TEXT/oc get pods}"
+  allows "cat <<< ${text/TEXT/oc delete ns web} | tee notes.md"
+  allows "oc exec -i pg-0 -- sh <<< ${text/TEXT/df -h}"
+  allows "xargs oc delete <<< ${text/TEXT/pod web-0}"
+done
+blocks 'bash <<< oc\ $(echo delete)\ ns\ web'
+blocks "xargs oc delete 3<<<x <<< 'ns web'"
+blocks 'xargs psql -h <<< $(cat host)'
+blocks 'bash <<< "$(oc delete ns web; echo ls)"'
+blocks 'bash <<< $(oc delete ns web)'
+allows 'oc patch pv x --patch-file /dev/stdin <<< $(echo '\''{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'\'')'
+
+# What a command reads is no argument, but the checks that look for a text
+# anywhere in a command still find it, and xargs still completes an option
+# from it.
+blocks "oc patch pvc data --patch-file /dev/stdin <<< '{\"metadata\":{\"finalizers\":null}}'"
+blocks 'oc patch pvc data --patch-file /dev/stdin < remove-finalizers.json'
+blocks "argocd app create -f - <<< 'argocd.argoproj.io/deletion-approved: now'"
+blocks 'xargs sudo <<< kubectl'
+blocks 'xargs psql -h < hosts.txt'
+blocks 'xargs psql -h <&"$fd"'
+blocks $'xargs psql -h <<\\EOF\ndb.example.org\nEOF'
+blocks 'oc get pvc -o name > list.txt; xargs oc delete < list.txt'
+
+# The name of a file that an oc delete reads its resources from counts.
+blocks 'oc delete -f - < pvc.yaml'
+blocks 'oc delete -f /dev/stdin < namespace.yaml'
+blocks '< pv/data.yaml oc delete -f -'
+blocks 'xargs oc delete < pvcs.txt'
+allows 'oc delete -f - < pod.yaml'
+allows 'oc delete -f pod.yaml < pvc.yaml'
+allows 'xargs oc delete < pods.txt'
+
+# No command can write the mark of such a text, and no reason shows it.
+blocks "oc exec pg-0 -- sh -c \$'-\\x01 ; psql'"
+blocks "oc exec pg-0 -- sh -c \$'-\\001 x\\nredis-cli flushall'"
+blocks "oc exec pg-0 -- sh -c \$'-\\cA ; psql'"
+blocks $'oc exec pg-0 -- sh -c \'-\x01 ; psql\''
+reason_mentions 'xargs psql -h < hosts.txt' "the database target 'hosts.txt'"
+
+# The name of a file is not what the command acts on.
+allows 'oc delete pod web-0 >pvc/data'
+allows 'oc delete >pvc pod web-0'
+allows 'oc delete pod web-0 < pvc/data'
+allows 'oc exec web-0 -- cat /etc/hosts > psql'
+allows 'oc exec -i web-0 -- tee /tmp/notes < psql'
+allows 'oc run tmp --image=busybox -- ls > redis-cli'
+allows 'oc port-forward svc/web 8080:80 > redis.log'
+allows 'oc port-forward svc/web 8080:80 > "$log" 2>&1 &'
+allows 'oc patch pv x -p '\''{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'\'' > finalizers.log'
+allows 'argocd app get website > deletion-approved.txt'
+allows 'psql -h localhost >db.example.org'
+allows 'psql -h localhost < dump.sql'
+allows 'sudo 2>kubectl ls'
+allows 'sudo tee notes.txt <<< kubectl'
+allows 'grep -c db < reset'
+allows "<<< 'kubectl get pods' grep -c get"
+allows 'sea-orm-cli migrate status -u postgres://localhost/website &>/dev/null; echo $?'
+
+# Comparisons and quoted text with a < or > in it stay what they are.
+allows '[[ "$a" < "$b" ]] && oc get pods'
+allows 'for ((i=0; i<10; i++)); do oc get pods; done'
+allows "awk '\$1 > 5 {print \"oc delete pvc\"}' usage.txt"
+allows "git commit -m 'fix: oc delete 2>/dev/null pvc data'"
+allows $'git commit -F - 2>&1 <<\'EOF\'\noc delete 2>/dev/null pvc data\nEOF'
+allows 'rg -n "oc exec <pod> -- (psql|mysql)" docs'
+allows 'rg -n "oc exec <<EOF [^ ]+ -- (psql|mysql)" scripts/tests'
+
+# The | of a >| does not cut a long command (see chunks).
+long_words="$(printf 'xxxxxxxxxxxxxxxx %.0s' $(seq 1 1100))"
+blocks "oc >|log delete ns web $long_words"
+blocks "echo 'oc delete ns web' $long_words >|log | sh"
+
+# A variable set next to a redirection is set as without one, and one in a
+# script that a shell reads is set for that shell alone.
+blocks 'PGHOSTADDR=127.0.0.1 >log true; psql -h localhost' PGHOSTADDR=192.0.2.10
+blocks "bash >log -c 2>&1 'psql -h localhost'" PGHOSTADDR=192.0.2.10
+allows 'export PGHOSTADDR=127.0.0.1 >log; psql -h localhost' PGHOSTADDR=192.0.2.10
+allows '>log PGHOSTADDR=127.0.0.1 2>&1 psql -h localhost' PGHOSTADDR=192.0.2.10
+allows "bash <<< 'PGHOSTADDR=192.0.2.10 true'; psql -h localhost"
+
+# ------------------------------------------------------------- every check: echo and printf after a keyword or a runner
+
+# After every keyword that a command may follow.
+blocks "if true; then echo 'oc delete ns web' | bash; fi"
+blocks "if echo 'oc delete ns web' | bash; then true; fi"
+blocks "if false; then true; elif echo 'oc delete ns web' | bash; then true; fi"
+blocks "if false; then true; else printf 'kubectl get pods\\n' | sh; fi"
+blocks "for i in 1 2; do echo 'oc delete ns web' | bash; done"
+blocks "while echo 'oc delete ns web' | bash; do true; done"
+blocks "until echo 'oc delete ns web' | bash; do true; done"
+blocks "! echo 'oc delete ns web' | bash"
+blocks "if ! echo 'oc delete ns web' | bash; then true; fi"
+blocks "{ echo 'oc delete ns web' | bash; }"
+blocks "function f { echo 'oc delete ns web' | bash; }; f"
+blocks "case x in x) echo 'oc delete ns web' | bash;; esac"
+blocks "if true; then cat <<< 'oc delete ns web' | bash; fi"
+
+# After env and the other runner words, with their options and values.
+for runner in env 'env LANG=C' 'env -i PATH=/bin' 'env -u LANG' /usr/bin/env 'LANG=C env LC_ALL=C' sudo 'sudo -u root' command 'command -p' \
+  builtin exec nohup 'nice -n 10' 'timeout 5' 'stdbuf -oL' time 'time -p' 'xargs' 'find . -exec'; do
+  blocks "$runner echo 'oc delete ns web' | bash"
+  allows "$runner echo 'oc get pods' | bash"
+  allows "$runner echo 'oc delete ns web' | tee notes.md"
+done
+blocks "env printf 'oc delete ns web\\n' | tr a a | sudo bash"
+blocks "env -S 'echo \"oc delete ns web\"' | bash"
+# The echo may only be a word of the runner's command, so the text that is
+# piped into that command counts too.
+blocks "echo 'oc delete ns web' | sudo grep -v echo | sh"
+
+# The script of an eval or ssh prints what its echo prints.
+blocks "eval \"echo 'oc delete ns web'\" | bash"
+blocks "ssh web-host \"echo 'oc delete ns web'\" | sudo bash"
+blocks "if true; then eval \"echo 'oc delete ns web'\"; fi | bash"
+blocks "eval \"echo 'ns web'\" | xargs oc delete"
+blocks "\$(eval 'echo oc') delete ns web"
+allows "eval \"echo 'oc get pods'\" | bash"
+allows "eval \"echo 'oc delete ns web'\" | tee notes.md"
+allows "ssh web-host 'cat commands.txt' | tee oc.txt"
+
+# Every reader of piped text, not only a shell, and the substitutions.
+blocks "if true; then echo psql | oc exec -i pg-0 -- sh; fi"
+blocks "if true; then echo ns web | xargs oc delete; fi"
+blocks "env echo ns web | xargs oc delete"
+blocks "if true; then echo 'argocd.argoproj.io/deletion-approved: now' | oc apply -f -; fi"
+blocks '$(env echo oc) delete ns web'
+blocks '"$(env echo oc)" delete ns web'
+blocks "bash <(if true; then echo 'oc delete ns web'; fi)"
+
+# What a whole if, case or loop pipes on, as for a group.
+blocks "for i in 1; do echo 'oc delete ns web'; done | bash"
+blocks 'while read -r x; do echo "oc delete pvc $x"; done < list.txt | sh'
+blocks "if true; then echo 'oc delete ns web'; fi 2>/dev/null | sh"
+blocks "case x in x) echo 'oc delete ns web';; esac | sh"
+blocks "{ if true; then echo 'oc delete ns web'; fi; } | sh"
+blocks "( case x in x) env echo 'oc delete ns web';; esac ) | sh"
+
+# A case ends where bash ends it, whatever its word and its patterns are.
+blocks '$(case x in esac; echo oc) delete ns web'
+blocks '$(case `uname` in esac; echo oc) delete ns web'
+blocks '$(case esac in x) ;; esac; echo oc) delete ns web'
+blocks '$(case x in (case) ;; if) ;& for) ;;& @(x|y)) echo oc;; esac) delete ns web'
+blocks $'$(case $1 in\n  case) ;;\n  (if|x) echo oc;;\nesac) delete ns web'
+blocks '$(case x in x) echo in esac;; esac; echo oc) delete ns web'
+allows '$(case x in (case) ;; if) ;& x) echo oc;; esac) get pods'
+blocks 'case x in x) (export PGHOSTADDR=127.0.0.1); psql -h localhost;; esac' PGHOSTADDR=192.0.2.10
+
+# Text that no shell reads, and harmless commands that one does.
+allows "if true; then echo 'oc delete ns web is blocked' | tee notes.md; fi"
+allows 'for f in a b; do echo "kubectl is never used in $f"; done | tee notes.md'
+allows 'for f in a b; do echo "oc delete pvc is blocked"; done > notes.md'
+allows "if oc get pods 2>&1 | grep -q Error; then echo 'kubectl get pods'; fi"
+allows "if true; then echo 'oc get pods' | bash; fi"
+allows 'for p in a b; do echo "oc get pod $p"; done | bash'
+allows "( case x in x) echo 'oc delete ns web';; esac ) | tee notes.md"
+allows "f() { diff <(echo 'oc delete ns web') notes.md | sh; }"
+allows "if grep -q echo 'kubectl get' notes.md | bash; then true; fi"
+
 # ------------------------------------------------------------- the gaps that stay open
 
 # What the checks leave out on purpose, pinned as allowed, so that closing a
@@ -3755,6 +4018,23 @@ unclosed_lines="$(for i in $(seq 1 1000); do printf 'echo $((1<<%d)) mentions oc
 allows_in_time "1000 lines with an unclosed <<" "$unclosed_lines"
 quoted_lines="$(for i in $(seq 1 400); do printf "echo 'a <<X%d' && oc get pods \"it's\"\nX%d\n" "$i" "$i"; done)"
 allows_in_time "400 quoted << operators, each with its delimiter" "$quoted_lines"
+
+# The targets of redirections are read apart from the words, and what an
+# if, a case or a loop prints is read again when a `|` follows it.
+redirected_lines="$(for i in $(seq 1 800); do printf 'oc get pods >out%d.txt 2>&1 </dev/null\n' "$i"; done)"
+allows_in_time "800 commands with three redirections" "$redirected_lines"
+substituted_targets="$(for i in $(seq 1 1000); do printf ' >$(date)%d.log' "$i"; done)"
+allows_in_time "one command with 1000 redirections to a \$(...) name" "oc get pods$substituted_targets"
+expansion_targets="$(for i in $(seq 1 1500); do printf ' >${LOG:-log %d}.txt >${LOG' "$i"; done)"
+allows_in_time "one command with 3000 redirections to a \${...} name, half of them open" "oc get pods$expansion_targets"
+here_strings="$(for i in $(seq 1 200); do printf 'bash <<< $(echo "oc get pod %d"); xargs oc get <<< "$(echo pods)"\n' "$i"; done)"
+allows_in_time "400 here-strings with a \$(...)" "$here_strings"
+piped_loops="$(for i in $(seq 1 600); do printf 'for i in a; do echo "oc get pod %d"; done | sh\n' "$i"; done)"
+allows_in_time "600 loops piped into a shell" "$piped_loops"
+piped_groups="$(for i in $(seq 1 300); do printf '{ echo oc get pod %d; } | cat; ' "$i"; done)"
+allows_in_time "300 piped groups in one piped group" "{ $piped_groups } | sh"
+runner_line="$(for i in $(seq 1 1500); do printf 'word%d oc time env ' "$i"; done)"
+allows_in_time "32 KB of words after a runner, piped into a shell" "sudo $runner_line | sh"
 
 # ------------------------------------------------------------- summary
 
