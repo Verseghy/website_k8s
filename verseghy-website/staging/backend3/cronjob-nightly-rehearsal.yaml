@@ -111,9 +111,8 @@
 # report of each mode in dry-run/ and apply/ (report.md, signoff.md,
 # summary.json, all mode 0600; summary.json comes last, so a directory with
 # one holds a whole report). The first step deletes the runs older than 14
-# days. Each import step also prints its summary.json to its log, which holds
-# ids, counts, digests and fixed words, never a row's value, so a run is read
-# from the Job's status and logs:
+# days. Each import step also prints its summary.json to its log, so a run is
+# read from the Job's status and logs:
 #   oc get job -n verseghy-website-staging <job>
 #   oc logs -n verseghy-website-staging job/<job> -c dry-run    (or -c apply, -c load-dump)
 # report.md holds draft content: it stays on the volume, and is read in a pod
