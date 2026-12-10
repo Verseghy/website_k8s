@@ -1,0 +1,615 @@
+# The nightly rehearsal of backend3's import, on staging only. Each run loads
+# the newest production dump into the throwaway MySQL (../data), recreates
+# staging's PostgreSQL database, migrates it, restarts staging's backend3 on
+# it, and runs backend3's import_mysql task from that MySQL into it: first as
+# a dry run, then, only after a clean dry run, for real (mode:apply) onto
+# staging's copy of the uploads. The import's reports stay on the rehearsal
+# volume. Production data stays on staging: nothing here sends a dump, a
+# report or a row anywhere else.
+#
+# It lives here, next to backend3, because its backend3 steps must run the
+# image that staging's backend3 Deployment runs: they migrate the database
+# that the Deployment serves, and backend3 refuses a database that has
+# recorded a migration its image does not contain. The replacements in
+# kustomization.yaml copy the Deployment's image and environment into those
+# steps, so every change of the images entry of ../../backend3, by hand or by
+# Image Updater, moves them with the Deployment, and they keep its
+# environment (staging's URLs, staging's keys, LOCO_ENV=production) whatever
+# ../../backend3 adds to it later. The label verseghy.net/staging-only keeps
+# this CronJob out of the patch in kustomization.yaml that drops the
+# CronJobs of ../../backend3.
+#
+# Argo CD only applies this CronJob: it is no hook, so a sync never runs it.
+# The schedule starts it, and a person can start a run by hand:
+#   oc create job -n verseghy-website-staging --from=cronjob/nightly-rehearsal nightly-rehearsal-$(date -u +%Y%m%d%H%M)
+# concurrencyPolicy covers only the runs that the schedule starts, so first
+# check that no run is active (oc get jobs -n verseghy-website-staging): a
+# second run would drop the databases under the first one.
+#
+# While a run is active, merge no change of the backend3 image
+# (../../backend3) and do not sync verseghy-website-staging-backend3. The
+# sync's PreSync Job migrates the database that the run drops and migrates,
+# with the new image, while the run keeps the image it started with (a Job
+# copies its template when it is created). Depending on the moment, the
+# run's migrate then refuses a database that the newer image has migrated,
+# and the night fails, or the run migrates the new database with the older
+# image under staging's backend3 pods of the newer one. If a sync did run
+# during a run, start the rehearsal again once the sync has finished.
+#
+# The steps, in this order. Each is an init container, and the apply is the
+# main container, so a step starts only when every step before it has exited
+# 0; a step that fails fails the pod, and no later step runs. Inside a step,
+# the scripts stop at the first failing command (set -euo pipefail), the
+# mysql client at the first failing statement, psql at the first failing
+# command (ON_ERROR_STOP):
+#   1. load-dump: picks the newest dump, deletes the dumps older than 14 days
+#      apart from that one, checks it, then drops the throwaway MySQL's
+#      verseghy database and loads the dump into it, as backend3_import, the
+#      account that the import reads with. Without a usable dump it stops
+#      before it changes either database.
+#   2. recreate-database: drops staging's PostgreSQL database verseghy (WITH
+#      (FORCE) ends the connections of staging's backend3) and creates it
+#      again as 10-roles.sh of ../../postgres does. This step needs the
+#      superuser, postgres, with staging's postgres-admin-password: backend3
+#      cannot do it, because its CLI refuses `db reset` and `db truncate`
+#      under LOCO_ENV=production, `db create` connects to the database before
+#      it would create it, its role website_backend3 has no CREATEDB, and
+#      triggers on activity_log and revisions refuse TRUNCATE.
+#   3. migrate: `db migrate` as website_backend3, as the PreSync Job does.
+#   4. restart-backend3: restarts staging's backend3 Deployment and waits
+#      until its new pod is ready. Dropping the database also drops backend3's
+#      job queue table, pg_loco_queue, which no migration creates: backend3
+#      creates it when its server starts, and neither `db migrate` nor a task
+#      starts one. backend3's readiness check queries that table, so the pod
+#      that was running stays out of the Service until it restarts, and its
+#      liveness check does not touch the database, so nothing restarts it.
+#      The step runs before the import, so that a night that ends at the dry
+#      run, as every night does until the resolution file covers every
+#      defect, also leaves staging's backend3 ready.
+#   5. dry-run: import_mysql mode:dry-run, with the uploads copy mounted
+#      read-only. It exits non-zero when it finds any defect, refusal or
+#      constraint failure, after listing every one in its report, so until
+#      the resolution file in the image covers every defect, the runs end
+#      here, by design.
+#   6. apply: import_mysql mode:apply into the same database, which the dry
+#      run rolled back, writing the inline images it extracts into the
+#      uploads copy (only files that are not there yet).
+# The import refuses a database whose import tables hold a row, which is why
+# every run starts from the dump and an empty database.
+#
+# The dumps: the rehearsal volume (rehearsal-pv-claim, ../data) holds them in
+# dumps/. This job requires of each file there:
+#   - it holds the header and the verseghy section of one backup dump of
+#     production's MySQL (taken with mysqldump --lock-all-tables), and no
+#     other database, gzipped;
+#   - it is named verseghy-<YYYY-MM-DDTHHMMSSZ>.sql.gz, where the time is
+#     that backup dump's own timestamp (UTC, the <ts> of the backup's
+#     all-databases-<ts>.sql.gz), never the time of the copy: the job takes
+#     the import's snapshot_at from the name alone, so another time gives the
+#     import a wrong snapshot_at without any error;
+#   - it is written under another name and renamed to this one once it is
+#     complete, so that a run never picks a dump that is still being copied.
+# The copy to staging is not set up yet; the procedure that adds it must
+# produce exactly these files. The backup reads its clock just before
+# mysqldump takes the lock, so a save in that moment makes the import refuse
+# the dump, naming the column; the next dump is then used. Dumps hold
+# personal data (the admin accounts' e-mail addresses and password hashes),
+# and a run loads only the newest, so the first step deletes every file in
+# dumps/ older than 14 days (by modification time), never the dump it loads.
+#
+# The copy of the uploads (backend-pv-claim) is updated after the dump is
+# taken, or the import misses the files that the newer rows name, and the
+# update only adds files: it never mirrors deletions (no rsync --delete).
+# Production's admin (the Laravel backend) deletes the files of a deleted
+# record whose row a dump may still hold, and the import fails on every file
+# that a row names and the copy lacks, authors_images/ included; a mirror
+# would also delete the inline images that earlier applies wrote into the
+# copy.
+#
+# The reports: each run writes reports/<UTC start>-<pod name>/ on the
+# rehearsal volume, with the dump's name in the file dump and the import's
+# report of each mode in dry-run/ and apply/ (report.md, signoff.md,
+# summary.json, all mode 0600; summary.json comes last, so a directory with
+# one holds a whole report). The first step deletes the runs older than 14
+# days. Each import step also prints its summary.json to its log, which holds
+# ids, counts, digests and fixed words, never a row's value, so a run is read
+# from the Job's status and logs:
+#   oc get job -n verseghy-website-staging <job>
+#   oc logs -n verseghy-website-staging job/<job> -c dry-run    (or -c apply, -c load-dump)
+# report.md holds draft content: it stays on the volume, and is read in a pod
+# that mounts the claim.
+#
+# Evictions: the hub's descheduler moves pods off busy nodes. It honours
+# prefer-no-eviction (its noEvictionPolicy is Mandatory), so it leaves a
+# running rehearsal alone (the annotation below), as it leaves the staging
+# databases (../data/kustomization.yaml). A node drain or a preemption still
+# ends a pod: the podFailurePolicy below then starts the run again from the
+# first step, without counting a failure, once the old pod has stopped.
+# Starting again from the beginning is what makes a cut-off run safe: the
+# load drops and reloads the whole MySQL database, the PostgreSQL database is
+# dropped and created again, a second restart of backend3 only starts another
+# pod, each import runs in one transaction, which a lost connection rolls
+# back, an apply accepts the inline images that an earlier apply wrote when
+# their bytes are equal, and each attempt writes its reports into a new
+# directory.
+#
+# Security: restricted-v2 with the namespace's arbitrary UID and read-only
+# root file systems; all four images run as any UID. Every pod of the
+# namespace gets the same UID, so the reports (mode 0600) can be read by the
+# next run and by any pod that mounts the claim. Only restart-backend3 gets an
+# API token, that of the ServiceAccount nightly-rehearsal, whose Role allows
+# only restarting and watching the Deployment backend3
+# (rbac-nightly-rehearsal.yaml); no other step mounts it.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: nightly-rehearsal
+  labels:
+    verseghy.net/staging-only: "true"
+spec:
+  # 05:00 Budapest time: after the workstation's daily backup (03:30, give or
+  # take a quarter of an hour) and the copy of its dump and the uploads to
+  # staging, so that a night with the workstation on rehearses that night's
+  # dump; before the working day, because staging's backend3 is out of its
+  # Service from recreate-database until restart-backend3 has finished, and
+  # then serves an empty database until the apply has committed (a run that
+  # ends before the apply leaves it empty until the next clean run); and
+  # outside the hour that a daylight saving change skips or repeats
+  # (02:00-03:00).
+  schedule: "0 5 * * *"
+  timeZone: Europe/Budapest
+  # One run at a time: two would drop and load the databases under each
+  # other. A run missed by more than an hour is skipped, so a controller that
+  # was down does not start one in the working day.
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  # A week of runs, the pods with their logs included.
+  successfulJobsHistoryLimit: 7
+  failedJobsHistoryLimit: 7
+  jobTemplate:
+    spec:
+      # No retry after a failure: what fails a step is the dump, the
+      # resolution file, the data or a database that is down, and a second
+      # attempt would fail the same way and only add a report. The night
+      # stays red, and a person starts it again once the cause is fixed.
+      # Disruptions are the exception (podFailurePolicy).
+      backoffLimit: 0
+      # The pod of a disruption (an eviction, a node drain, a preemption;
+      # Kubernetes marks it with the condition DisruptionTarget) does not
+      # count against backoffLimit, so the run starts again from its first
+      # step.
+      podFailurePolicy:
+        rules:
+          - action: Ignore
+            onPodConditions:
+              - type: DisruptionTarget
+      # A replacement pod starts only once the old pod has fully stopped, so
+      # two pods never load or drop the databases at once. It is the only
+      # value allowed with a podFailurePolicy, written out here because the
+      # run depends on it.
+      podReplacementPolicy: Failed
+      # A run takes minutes: the data is about 6 MiB, and the image pulls of
+      # a node's first run take longest. The hour bounds a run that hangs,
+      # also across restarts after disruptions, well before the working day.
+      activeDeadlineSeconds: 3600
+      template:
+        metadata:
+          # Not app: backend3, so the Service never sends traffic to this pod.
+          labels:
+            app: nightly-rehearsal
+          annotations:
+            openshift.io/required-scc: restricted-v2
+            descheduler.alpha.kubernetes.io/prefer-no-eviction: "true"
+        spec:
+          # A failed step fails the pod (required by podFailurePolicy); the
+          # pod stays, with its logs, for diagnosis.
+          restartPolicy: Never
+          # Its token reaches only restart-backend3 (the api-token volume);
+          # the pod mounts none by itself.
+          serviceAccountName: nightly-rehearsal
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          securityContext:
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+            # Both volumes are CephFS: walk them for the fsGroup only while
+            # their root does not have it yet, as backend3 does for the
+            # uploads copy.
+            fsGroupChangePolicy: OnRootMismatch
+          initContainers:
+            - name: load-dump
+              # The MySQL image for its client; the tag comes from the images
+              # entry in kustomization.yaml, on the throwaway server's line.
+              image: mysql
+              imagePullPolicy: IfNotPresent
+              command:
+                - bash
+                - -c
+              args:
+                - |
+                  set -euo pipefail
+                  shopt -s nullglob
+                  # The newest dump: the names sort by their time.
+                  dumps=(/rehearsal/dumps/verseghy-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z.sql.gz)
+                  if (( ${#dumps[@]} == 0 )); then
+                    echo "error: /rehearsal/dumps holds no dump named verseghy-<YYYY-MM-DDTHHMMSSZ>.sql.gz; copy one there, then start the run again. No database was changed." >&2
+                    exit 1
+                  fi
+                  dump=${dumps[-1]}
+                  name=${dump##*/}
+                  [[ $name =~ ^verseghy-([0-9]{4}-[0-9]{2}-[0-9]{2})T([0-9]{2})([0-9]{2})([0-9]{2})Z\.sql\.gz$ ]]
+                  snapshot_at="${BASH_REMATCH[1]}T${BASH_REMATCH[2]}:${BASH_REMATCH[3]}:${BASH_REMATCH[4]}Z"
+                  echo "dump: $name, snapshot_at: $snapshot_at"
+
+                  # The dumps older than 14 days, and any other file there
+                  # that old (an abandoned copy), but never the dump of this
+                  # run, even when it is that old. Not fatal, like the report
+                  # clean-up below.
+                  find /rehearsal/dumps -mindepth 1 -maxdepth 1 -type f -mtime +14 ! -name "$name" -delete \
+                    || echo "warning: some files older than 14 days in /rehearsal/dumps could not be deleted" >&2
+
+                  # A whole file, which mysqldump finished, and only the
+                  # verseghy database: the account cannot write any other, and
+                  # a dump of the mysql schema would bring production's accounts.
+                  if ! gzip --test -- "$dump"; then
+                    echo "error: $name is not a whole gzip file; copy it again. No database was changed." >&2
+                    exit 1
+                  fi
+                  if ! zcat -- "$dump" | tail -n 5 | grep -- '^-- Dump completed' > /dev/null; then
+                    echo "error: $name does not end with mysqldump's '-- Dump completed' line, so the dump stopped early; cut it again from a complete backup dump. No database was changed." >&2
+                    exit 1
+                  fi
+                  uses=$(zcat -- "$dump" | { grep -E '^USE ' || true; } | sort -u)
+                  if [[ $uses != 'USE `verseghy`;' ]]; then
+                    echo "error: $name must switch to the verseghy database and to no other (found: ${uses:-no USE statement}); it must hold only the backup dump's header and its verseghy section. No database was changed." >&2
+                    exit 1
+                  fi
+
+                  # Runs older than 14 days. Not fatal: a report that cannot
+                  # be deleted does not stop the rehearsal.
+                  mkdir -p /rehearsal/reports
+                  find /rehearsal/reports -mindepth 1 -maxdepth 1 -type d -mtime +14 -exec rm -rf -- {} + \
+                    || echo "warning: some reports older than 14 days could not be deleted" >&2
+
+                  # This run's report directory, and what the import steps
+                  # need from this step.
+                  run="/rehearsal/reports/$(date -u +%Y-%m-%dT%H%M%SZ)-$POD_NAME"
+                  mkdir -- "$run"
+                  printf '%s\n' "$name" > "$run/dump"
+                  printf '%s\n' "$run" > /run/nightly/report-dir
+                  printf '%s\n' "$snapshot_at" > /run/nightly/snapshot-at
+                  echo "reports: $run"
+
+                  # The dump creates the database again, with production's
+                  # defaults. Its header and trailer switch InnoDB's global
+                  # statistics recalculation off and back on, which needs
+                  # SYSTEM_VARIABLES_ADMIN, a privilege backend3_import lacks;
+                  # the verseghy tables are MyISAM, so sed drops both lines.
+                  echo "loading $name into the throwaway MySQL"
+                  { printf 'DROP DATABASE IF EXISTS `verseghy`;\n'
+                    zcat -- "$dump" | sed -E '/^\/\*!50606 SET GLOBAL INNODB_STATS_AUTO_RECALC=[^;]*\*\/;$/d'
+                  } |
+                    mysql --host=mysql.verseghy-website-staging.svc.cluster.local --port=3306 \
+                      --user=backend3_import --ssl-mode=REQUIRED --connect-timeout=10 --batch
+                  echo "loaded $name"
+              env:
+                - name: POD_NAME
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: metadata.name
+                # The client reads the password from the environment, never
+                # from its command line.
+                - name: MYSQL_PWD
+                  valueFrom:
+                    secretKeyRef:
+                      name: backend-secrets
+                      key: mysql-import-password
+              # The client and zcat stream the dump; neither holds it.
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 32Mi
+                limits:
+                  cpu: 500m
+                  memory: 128Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                    - ALL
+                readOnlyRootFilesystem: true
+              volumeMounts:
+                - name: rehearsal
+                  mountPath: /rehearsal
+                - name: run
+                  mountPath: /run/nightly
+            - name: recreate-database
+              # The PostgreSQL image for psql; the tag comes from the images
+              # entry in kustomization.yaml, on the server's line. psql runs
+              # without a shell.
+              image: postgres
+              imagePullPolicy: IfNotPresent
+              command:
+                - psql
+              args:
+                - --no-psqlrc
+                - --no-password
+                - --set=ON_ERROR_STOP=1
+                - --host=postgres.verseghy-website-staging.svc.cluster.local
+                - --port=5432
+                - --username=postgres
+                - --dbname=postgres
+                # Each command is a statement of its own, outside a
+                # transaction, which DROP DATABASE and CREATE DATABASE need.
+                # The last two restore what 10-roles.sh of ../../postgres
+                # granted on the database it created.
+                - --command=DROP DATABASE IF EXISTS verseghy WITH (FORCE)
+                - --command=CREATE DATABASE verseghy OWNER website_backend3
+                - --command=REVOKE ALL ON DATABASE verseghy FROM PUBLIC
+                - --command=GRANT CONNECT ON DATABASE verseghy TO postgres_exporter
+              env:
+                # Staging's own superuser password (a staging-only 1Password
+                # item); psql reads it from the environment.
+                - name: PGPASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: backend-secrets
+                      key: postgres-admin-password
+                - name: PGCONNECT_TIMEOUT
+                  value: "10"
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 16Mi
+                limits:
+                  cpu: 100m
+                  memory: 64Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                    - ALL
+                readOnlyRootFilesystem: true
+            - name: migrate
+              # Image and environment: the backend3 Deployment's
+              # (kustomization.yaml). The entrypoint is kept.
+              image: ghcr.io/verseghy/website_backend3
+              imagePullPolicy: IfNotPresent
+              args:
+                - db
+                - migrate
+              # As the migration Job's (../../backend3/job-db-migrate.yaml).
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 16Mi
+                limits:
+                  cpu: 500m
+                  memory: 128Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                    - ALL
+                readOnlyRootFilesystem: true
+            - name: restart-backend3
+              # Restarts staging's backend3 so that its new pod's server start
+              # creates the job queue table on the new database (step 4 in
+              # the header), then waits until that pod is ready and the old
+              # one is gone, ten minutes at most. The restart sets the
+              # annotation kubectl.kubernetes.io/restartedAt in the
+              # Deployment's pod template, as Argo CD's own restart action
+              # does. No manifest sets that annotation, so a sync leaves it
+              # and the Application stays in sync.
+              #
+              # The OpenShift CLI image of the hub's release (OCP 5.0), on
+              # RHEL 9, which the hub's CPUs run. It comes from
+              # registry.redhat.io with the hub's cluster pull secret, as the
+              # hub's Red Hat operators do. Pinned by digest, as the other
+              # images without an Image Updater entry are; move it when the
+              # hub moves to another minor.
+              image: registry.redhat.io/openshift5/ose-cli-rhel9:v5.0.0-202611241947.p2.g5f5d126.assembly.stream.el9@sha256:0ca5b5b0e72572e08ed850e26ea17c22f52e1fd60ae06c66d885041dadcf14eb
+              imagePullPolicy: IfNotPresent
+              command:
+                - bash
+                - -c
+              args:
+                - |
+                  set -euo pipefail
+                  oc rollout restart deployment/backend3 -n verseghy-website-staging
+                  oc rollout status deployment/backend3 -n verseghy-website-staging --timeout=10m
+              env:
+                # oc writes its discovery cache under HOME; the root file
+                # system is read-only.
+                - name: HOME
+                  value: /tmp
+              # Two API calls and a watch; not measured, the limit leaves oc
+              # room.
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 32Mi
+                limits:
+                  cpu: 200m
+                  memory: 256Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                    - ALL
+                readOnlyRootFilesystem: true
+              volumeMounts:
+                # Where oc looks for the token, the CA and the namespace
+                # inside a pod.
+                - name: api-token
+                  mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+                  readOnly: true
+                - name: tmp
+                  mountPath: /tmp
+            - name: dry-run
+              # Image and environment: the backend3 Deployment's
+              # (kustomization.yaml). A shell runs the task, because
+              # snapshot_at and the report directory are known only once
+              # load-dump has picked the dump; the image's UBI micro base
+              # has bash. The script is the same in both import steps, and
+              # its last argument is the mode:
+              #   - storage_root is the tree that is served as /storage, in
+              #     the uploads copy, and resolutions the file in the image
+              #     (also the task's default, named so the command says it);
+              #   - the task exits 0 without writing a report when another
+              #     import run holds its lock, which is no clean run, so the
+              #     script fails then;
+              #   - it prints summary.json, which the task writes also for a
+              #     failed run, then exits with the task's status.
+              image: ghcr.io/verseghy/website_backend3
+              imagePullPolicy: IfNotPresent
+              command:
+                - bash
+                - -c
+              args:
+                - |
+                  set -euo pipefail
+                  mode=$1
+                  report="$(< /run/nightly/report-dir)/$mode"
+                  mkdir -- "$report"
+                  status=0
+                  /app/backend3-cli task import_mysql "mode:$mode" \
+                    "snapshot_at:$(< /run/nightly/snapshot-at)" \
+                    resolutions:/app/data/import/resolutions.toml \
+                    storage_root:/data/app/public "report:$report" || status=$?
+                  if [[ -f $report/summary.json ]]; then
+                    echo "summary.json of import_mysql mode:$mode, in $report:"
+                    cat -- "$report/summary.json"
+                  elif (( status == 0 )); then
+                    echo "error: import_mysql mode:$mode wrote no report, so it did not run: another import_mysql run held the task lock. Let that run end, then start this CronJob again." >&2
+                    exit 1
+                  fi
+                  exit "$status"
+                - import
+                - dry-run
+              # Not measured on real data yet: the task holds the whole
+              # source (about 6 MiB) and its target rows in memory. Read the
+              # peak from the first runs and set the request to it; the limit
+              # leaves room until then. The same in both import steps.
+              resources:
+                requests:
+                  cpu: 100m
+                  memory: 128Mi
+                limits:
+                  cpu: "1"
+                  memory: 1Gi
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                    - ALL
+                readOnlyRootFilesystem: true
+              volumeMounts:
+                - name: rehearsal
+                  mountPath: /rehearsal
+                - name: run
+                  mountPath: /run/nightly
+                - name: tmp
+                  mountPath: /tmp
+                # The uploads copy where backend3 mounts it, read-only: a dry
+                # run only reads it, to check that the files its rows name
+                # exist, and cannot write into it.
+                - name: uploads
+                  mountPath: /data
+                  readOnly: true
+          containers:
+            - name: apply
+              # As dry-run, with mode:apply and the uploads copy writable.
+              # Keep the script equal to dry-run's.
+              image: ghcr.io/verseghy/website_backend3
+              imagePullPolicy: IfNotPresent
+              command:
+                - bash
+                - -c
+              args:
+                - |
+                  set -euo pipefail
+                  mode=$1
+                  report="$(< /run/nightly/report-dir)/$mode"
+                  mkdir -- "$report"
+                  status=0
+                  /app/backend3-cli task import_mysql "mode:$mode" \
+                    "snapshot_at:$(< /run/nightly/snapshot-at)" \
+                    resolutions:/app/data/import/resolutions.toml \
+                    storage_root:/data/app/public "report:$report" || status=$?
+                  if [[ -f $report/summary.json ]]; then
+                    echo "summary.json of import_mysql mode:$mode, in $report:"
+                    cat -- "$report/summary.json"
+                  elif (( status == 0 )); then
+                    echo "error: import_mysql mode:$mode wrote no report, so it did not run: another import_mysql run held the task lock. Let that run end, then start this CronJob again." >&2
+                    exit 1
+                  fi
+                  exit "$status"
+                - import
+                - apply
+              resources:
+                requests:
+                  cpu: 100m
+                  memory: 128Mi
+                limits:
+                  cpu: "1"
+                  memory: 1Gi
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                    - ALL
+                readOnlyRootFilesystem: true
+              volumeMounts:
+                - name: rehearsal
+                  mountPath: /rehearsal
+                - name: run
+                  mountPath: /run/nightly
+                - name: tmp
+                  mountPath: /tmp
+                - name: uploads
+                  mountPath: /data
+          volumes:
+            # Dumps in, reports out (../data/rehearsal-persistentvolumeclaim.yaml).
+            - name: rehearsal
+              persistentVolumeClaim:
+                claimName: rehearsal-pv-claim
+            # Staging's copy of the uploads volume
+            # (../data/uploads-persistentvolumeclaim.yaml). This is the only
+            # CronJob that mounts it.
+            - name: uploads
+              persistentVolumeClaim:
+                claimName: backend-pv-claim
+            # What load-dump hands to the import steps: two short lines.
+            - name: run
+              emptyDir:
+                sizeLimit: 1Mi
+            # Scratch space of the import steps, which run without TMPDIR: a
+            # dry run puts the inline images it extracts into a temporary
+            # directory instead of the uploads copy. The legacy data is about
+            # 6 MiB. restart-backend3 keeps oc's cache here too.
+            - name: tmp
+              emptyDir:
+                sizeLimit: 256Mi
+            # The API token of the ServiceAccount nightly-rehearsal
+            # (rbac-nightly-rehearsal.yaml), with the cluster's CA and the
+            # namespace, laid out as the token that a pod gets by default.
+            # Only restart-backend3 mounts it. The kubelet renews the token
+            # before it expires.
+            - name: api-token
+              projected:
+                sources:
+                  - serviceAccountToken:
+                      path: token
+                      expirationSeconds: 3600
+                  - configMap:
+                      name: kube-root-ca.crt
+                      items:
+                        - key: ca.crt
+                          path: ca.crt
+                  - downwardAPI:
+                      items:
+                        - path: namespace
+                          fieldRef:
+                            fieldPath: metadata.namespace

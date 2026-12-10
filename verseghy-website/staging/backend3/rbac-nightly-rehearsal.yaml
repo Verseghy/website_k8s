@@ -1,0 +1,50 @@
+# The ServiceAccount of the nightly rehearsal (cronjob-nightly-rehearsal.yaml)
+# and the one thing it may do: restart staging's backend3 Deployment and wait
+# for that restart, in the rehearsal's restart-backend3 step. Its token is
+# mounted in that step only, which runs a fixed oc command; the steps that
+# hold database passwords or run backend3 get no token.
+#
+# The Role names the Deployment backend3 and nothing else:
+#   - get and patch for `oc rollout restart`, which sets the annotation
+#     kubectl.kubernetes.io/restartedAt in the pod template;
+#   - get, list and watch for `oc rollout status`, whose list and watch
+#     select the Deployment by a metadata.name field selector, the only way a
+#     Role's resourceNames can allow them.
+# patch allows any change of that Deployment, not only a restart, which is
+# why the token stays in the one step that runs nothing else.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: nightly-rehearsal
+# The pod mounts the token itself, in one container (the api-token volume of
+# the CronJob).
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: nightly-rehearsal
+rules:
+  - apiGroups:
+      - apps
+    resources:
+      - deployments
+    resourceNames:
+      - backend3
+    verbs:
+      - get
+      - list
+      - watch
+      - patch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: nightly-rehearsal
+subjects:
+  - kind: ServiceAccount
+    name: nightly-rehearsal
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: nightly-rehearsal

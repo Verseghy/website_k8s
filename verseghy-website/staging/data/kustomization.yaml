@@ -7,8 +7,10 @@
 # edge.
 #
 # Production data lives here: the throwaway MySQL is loaded from production
-# dumps, and the uploads volume is a copy of production's. It stays on
-# staging. No Route targets the databases or the copy.
+# dumps, the uploads volume is a copy of production's, and the rehearsal
+# volume holds the dumps and the nightly rehearsal's import reports. It stays
+# on staging. No Route targets the databases, the copy or the rehearsal
+# volume.
 #
 # Before the first sync, by hand: the namespace with its Argo CD label
 # (../../applications/staging-data.yaml) and the 1Password token
@@ -31,8 +33,31 @@ resources:
   - mysql-persistentvolumeclaim.yaml
   - mysql-root.yaml
   - mysql-service.yaml
+  - rehearsal-persistentvolumeclaim.yaml
   - secretstore.yaml
   - uploads-persistentvolumeclaim.yaml
+patches:
+  # The hub's descheduler evicts pods to move them off busy nodes, and these
+  # two databases are no exception. An evicted database ends the nightly
+  # rehearsal (../backend3/cronjob-nightly-rehearsal.yaml) that reads or
+  # writes it, and takes staging's backend3 offline meanwhile. The descheduler
+  # honours prefer-no-eviction (its noEvictionPolicy is Mandatory), so it
+  # leaves both alone. Its own settings are the hub's and are not changed for
+  # staging.
+  - target:
+      group: apps
+      kind: Deployment
+      name: (mysql|postgres)
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: unused
+      spec:
+        template:
+          metadata:
+            annotations:
+              descheduler.alpha.kubernetes.io/prefer-no-eviction: "true"
 # The throwaway MySQL stays on the 8.4 patch line that production runs
 # (../../mysql); a dump loads into any 8.4 patch release. Image Updater bumps
 # this entry itself (the verseghy-website-staging-data entry in

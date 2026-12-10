@@ -1,0 +1,40 @@
+# The rehearsal volume of the nightly rehearsal
+# (../backend3/cronjob-nightly-rehearsal.yaml, whose header gives the layout):
+#   - dumps/: the production dumps that the rehearsal loads, copied here
+#     from the workstation after each backup; Git holds no data. They hold
+#     personal data (the admin accounts' e-mail addresses and password
+#     hashes), so the rehearsal deletes every file there older than 14 days,
+#     apart from the dump it loads;
+#   - reports/: one directory per run with the import's reports, which hold
+#     draft content and stay here. The rehearsal deletes runs older than 14
+#     days.
+# Production data, so it stays on staging: no Route, Service or other
+# workload than the rehearsal mounts it, apart from a short-lived pod that
+# copies a dump in or reads a report.
+#
+# ReadWriteMany, on the hub's CephFS class (ODF ocs-storagecluster-cephfs),
+# like the uploads copy: the rehearsal's pod and a pod that copies a dump in
+# or reads a report can then run on different nodes of the hub at once.
+#
+# Size: a gzipped dump is a few MB, and one run's reports some tens of MB at
+# most (report.md holds a diff of every changed body, of about 6 MiB of
+# legacy data). 14 days of both, one dump a day and every run with its
+# retries and hand-started runs, stay well inside 2Gi. CephFS enforces the
+# size as a quota and stores only what is written.
+#
+# Argo CD keeps this claim when the Application is deleted and never prunes
+# it: the reports are the only record of past rehearsals. Its PV has reclaim
+# policy Delete.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: rehearsal-pv-claim
+  annotations:
+    argocd.argoproj.io/sync-options: Delete=false,Prune=false
+spec:
+  accessModes:
+    - ReadWriteMany
+  storageClassName: ocs-storagecluster-cephfs
+  resources:
+    requests:
+      storage: 2Gi

@@ -1,9 +1,15 @@
 # Staging's copy of the uploads volume. It has the name of production's
 # (backend-pv-claim on the edge), so manifests that mount the uploads volume
-# by name mount the copy here. backend3 mounts it now (../backend3); the
-# nightly rehearsal and the media server, which later changes add, mount it
-# too. The copy is pushed by hand from the workstation after each backup; Git
-# holds no data.
+# by name mount the copy here. backend3 and its nightly rehearsal mount it now
+# (../backend3); the media server, which a later change adds, mounts it too.
+# The copy is pushed from the workstation after each backup; Git holds no
+# data. The push comes after the backup's MySQL dump, or the rehearsal's
+# import misses the files that newer rows name, and it only adds files: it
+# never mirrors deletions (no rsync --delete). Production's admin (the
+# Laravel backend) deletes the files of a deleted record whose row a dump
+# may still hold, and the import fails on every file that a row names and
+# the copy lacks, authors_images/ included; a mirror would also delete the
+# inline images that earlier imports wrote here.
 #
 # ReadWriteMany, on the hub's CephFS class (ODF ocs-storagecluster-cephfs):
 # the hub has three schedulable nodes, so the pods that share this volume can
