@@ -11,7 +11,10 @@
 #     staging's copy of the uploads volume: a ReadWriteMany claim of the same
 #     name (../data/uploads-persistentvolumeclaim.yaml), so the rolling
 #     update's second pod can mount it on any node;
-#   - a host on the hub's apps domain that only private addresses can reach.
+#   - a host on the hub's apps domain that only private addresses can reach;
+#   - and one CronJob of staging's own, the nightly rehearsal of the import
+#     (cronjob-nightly-rehearsal.yaml), which runs the Deployment's image with
+#     the Deployment's environment (the replacements below).
 #
 # Everything that ../../backend3 gains later lands here as well, whatever its
 # name: Routes get the staging host and the allowlist below, CronJobs are
@@ -28,14 +31,17 @@ kind: Kustomization
 namespace: verseghy-website-staging
 resources:
   - ../../backend3
+  - cronjob-nightly-rehearsal.yaml
 patches:
-  # No scheduled tasks here: `jobs tidy` and `jobs purge` keep the edge's job
-  # queue table small, and staging's queue holds little and is rebuilt with
-  # its database. This drops every CronJob of ../../backend3, later ones too,
-  # which would otherwise run here with production's URLs; a staging CronJob
-  # therefore lives in another directory.
+  # No scheduled tasks of the edge here: `jobs tidy` and `jobs purge` keep the
+  # edge's job queue table small, and staging's queue holds little and is
+  # rebuilt with its database. This drops every CronJob of ../../backend3,
+  # later ones too, which would otherwise run here with production's URLs.
+  # Only a CronJob with the label verseghy.net/staging-only, which no
+  # manifest of ../../backend3 carries, stays: staging's own.
   - target:
       kind: CronJob
+      labelSelector: "!verseghy.net/staging-only"
     patch: |-
       $patch: delete
       apiVersion: batch/v1
@@ -73,3 +79,48 @@ patches:
           haproxy.router.openshift.io/ip_allowlist: 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16
       spec:
         host: backend3-verseghy-website-staging.apps.okd4.home.zoltanszepesi.com
+# The image and the environment of the rehearsal's backend3 steps are the
+# Deployment's: copied from its backend3 container after every patch above,
+# so they are staging's environment.yaml values. A Deployment or container
+# renamed in ../../backend3 fails the build here instead of leaving the
+# steps on another image.
+replacements:
+  - source:
+      kind: Deployment
+      name: backend3
+      fieldPath: spec.template.spec.containers.[name=backend3].image
+    targets:
+      - select:
+          kind: CronJob
+          name: nightly-rehearsal
+        fieldPaths:
+          - spec.jobTemplate.spec.template.spec.initContainers.[name=migrate].image
+          - spec.jobTemplate.spec.template.spec.initContainers.[name=dry-run].image
+          - spec.jobTemplate.spec.template.spec.containers.[name=apply].image
+  - source:
+      kind: Deployment
+      name: backend3
+      fieldPath: spec.template.spec.containers.[name=backend3].env
+    targets:
+      - select:
+          kind: CronJob
+          name: nightly-rehearsal
+        fieldPaths:
+          - spec.jobTemplate.spec.template.spec.initContainers.[name=migrate].env
+          - spec.jobTemplate.spec.template.spec.initContainers.[name=dry-run].env
+          - spec.jobTemplate.spec.template.spec.containers.[name=apply].env
+        options:
+          create: true
+# The clients of the rehearsal's first two steps: mysql loads the dump into
+# the throwaway MySQL 8.4 (../data), psql recreates the database on
+# PostgreSQL 18 (../../postgres). Nothing else here uses either image. Each
+# stays on its server's line: Image Updater bumps both here, in pull requests
+# of their own (the verseghy-website-staging-backend3 entry in
+# ../../image-updater/imageupdater.yaml).
+images:
+  - name: mysql
+    newTag: 8.4.13
+    newName: mysql
+  - name: postgres
+    newTag: "18.7"
+    newName: postgres

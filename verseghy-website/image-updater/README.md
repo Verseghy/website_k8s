@@ -12,6 +12,7 @@ Auto-promotes container images into this repo via pull requests, run by the
 | postgres | `postgres` | semver, 18 minor releases |
 | backend2-redis | `redis` | semver, 6.2-alpine patch line |
 | staging-data (staging's throwaway MySQL) | `mysql` | semver, 8.4 patch line |
+| staging-backend3 (the nightly rehearsal's clients) | `mysql`, `postgres` | semver, 8.4 patch line and 18 minor releases |
 
 Each managed app has a `kustomization.yaml` holding the `images:` entry that
 Image Updater rewrites.

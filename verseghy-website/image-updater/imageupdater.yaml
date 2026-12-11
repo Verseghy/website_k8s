@@ -89,7 +89,8 @@ spec:
     # Staging's PostgreSQL and backend3 get no entry: they have no images
     # entry of their own and use production's (verseghy-website/postgres,
     # verseghy-website/backend3), so they move with production, and an entry
-    # here would write a tag into staging that stops them following it.
+    # here would write a tag into staging that stops them following it. Only
+    # the clients of staging's nightly rehearsal get one (below).
     - namePattern: verseghy-website-staging-data
       images:
         - alias: mysql
@@ -100,6 +101,33 @@ spec:
           commonUpdateSettings:
             updateStrategy: semver
             allowTags: 'regexp:^8\.4\.[0-9]+$'
+    # The two client images of staging's nightly rehearsal
+    # (verseghy-website/staging/backend3/cronjob-nightly-rehearsal.yaml):
+    # mysql loads the dump into the throwaway MySQL, psql recreates the
+    # database on staging's PostgreSQL. Each follows its server's line, in a
+    # pull request of its own. backend3's own image there still gets no entry
+    # (above): the rehearsal copies it from the Deployment. Image Updater
+    # reads the images an Application runs from its pods, so it finds these
+    # once a run of the CronJob has left its pod, which the CronJob keeps for
+    # its last runs.
+    - namePattern: verseghy-website-staging-backend3
+      images:
+        - alias: mysql
+          imageName: mysql
+          manifestTargets:
+            kustomize:
+              name: mysql
+          commonUpdateSettings:
+            updateStrategy: semver
+            allowTags: 'regexp:^8\.4\.[0-9]+$'
+        - alias: postgres
+          imageName: postgres
+          manifestTargets:
+            kustomize:
+              name: postgres
+          commonUpdateSettings:
+            updateStrategy: semver
+            allowTags: 'regexp:^18\.[0-9]+$'
     # PostgreSQL 18 minor releases only: a new major needs a dump and
     # restore (or pg_upgrade) of the data directory, so it is a manual change.
     # The exporter in the same Deployment is pinned by digest and not managed.

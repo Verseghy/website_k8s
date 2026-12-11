@@ -1,14 +1,14 @@
-# The throwaway MySQL 8.4 of staging: the import's source in rehearsals. A
-# later change adds the nightly rehearsal, which loads the newest production
-# dump into its verseghy database; backend3's import task then reads it as
-# backend3_import (import-source-database-url in externalsecret.yaml). Its
-# data is production's and stays on staging.
+# The throwaway MySQL 8.4 of staging: the import's source in rehearsals. The
+# nightly rehearsal (../backend3/cronjob-nightly-rehearsal.yaml) drops its
+# verseghy database and loads the newest production dump into it; backend3's
+# import task then reads it as backend3_import (import-source-database-url in
+# externalsecret.yaml). Its data is production's and stays on staging.
 #
 # Accounts, created by the image on the first start only (the variables below
 # are read only when it initialises an empty data directory):
 #   - backend3_import (MYSQL_USER): ALL PRIVILEGES on verseghy.*, enough to
-#     load a dump into verseghy and for the import, which needs SELECT and
-#     LOCK TABLES;
+#     drop the verseghy database, load a dump that creates it again, and for
+#     the import, which needs SELECT and LOCK TABLES;
 #   - root, only as root@localhost (MYSQL_ROOT_HOST), so it is reachable only
 #     inside this pod (mysql-root.yaml).
 #
