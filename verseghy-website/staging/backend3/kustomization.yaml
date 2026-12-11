@@ -14,9 +14,7 @@
 #   - a host on the hub's apps domain that only private addresses can reach;
 #   - and one CronJob of staging's own, the nightly rehearsal of the import
 #     (cronjob-nightly-rehearsal.yaml), which runs the Deployment's image with
-#     the Deployment's environment (the replacements below) and restarts the
-#     Deployment after it has recreated the database, with the ServiceAccount
-#     and Role of rbac-nightly-rehearsal.yaml.
+#     the Deployment's environment (the replacements below).
 #
 # Everything that ../../backend3 gains later lands here as well, whatever its
 # name: Routes get the staging host and the allowlist below, CronJobs are
@@ -34,7 +32,6 @@ namespace: verseghy-website-staging
 resources:
   - ../../backend3
   - cronjob-nightly-rehearsal.yaml
-  - rbac-nightly-rehearsal.yaml
 patches:
   # No scheduled tasks of the edge here: `jobs tidy` and `jobs purge` keep the
   # edge's job queue table small, and staging's queue holds little and is

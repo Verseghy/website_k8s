@@ -1,11 +1,10 @@
 # The nightly rehearsal of backend3's import, on staging only. Each run loads
 # the newest production dump into the throwaway MySQL (../data), recreates
-# staging's PostgreSQL database, migrates it, restarts staging's backend3 on
-# it, and runs backend3's import_mysql task from that MySQL into it: first as
-# a dry run, then, only after a clean dry run, for real (mode:apply) onto
-# staging's copy of the uploads. The import's reports stay on the rehearsal
-# volume. Production data stays on staging: nothing here sends a dump, a
-# report or a row anywhere else.
+# staging's PostgreSQL database, migrates it, and runs backend3's import_mysql
+# task from that MySQL into it: first as a dry run, then, only after a clean
+# dry run, for real (mode:apply) onto staging's copy of the uploads. The
+# import's reports stay on the rehearsal volume. Production data stays on
+# staging: nothing here sends a dump, a report or a row anywhere else.
 #
 # It lives here, next to backend3, because its backend3 steps must run the
 # image that staging's backend3 Deployment runs: they migrate the database
@@ -56,22 +55,22 @@
 #      it would create it, its role website_backend3 has no CREATEDB, and
 #      triggers on activity_log and revisions refuse TRUNCATE.
 #   3. migrate: `db migrate` as website_backend3, as the PreSync Job does.
-#   4. restart-backend3: restarts staging's backend3 Deployment and waits
-#      until its new pod is ready. Dropping the database also drops backend3's
-#      job queue table, pg_loco_queue, which no migration creates: backend3
-#      creates it when its server starts, and neither `db migrate` nor a task
-#      starts one. backend3's readiness check queries that table, so the pod
-#      that was running stays out of the Service until it restarts, and its
-#      liveness check does not touch the database, so nothing restarts it.
-#      The step runs before the import, so that a night that ends at the dry
+#      After the migrations it also sets up backend3's job queue table,
+#      pg_loco_queue, which no migration creates, with the set-up that a
+#      start of backend3 runs; if that fails, the step fails. Dropping the
+#      database drops that table too, and backend3's readiness check queries
+#      it. Staging's backend3 keeps running through the whole run without a
+#      restart: its connection pools test a connection before they hand it
+#      out, so they replace the ones that the drop ended, and it is ready
+#      again once this step has finished. So a night that ends at the dry
 #      run, as every night does until the resolution file covers every
-#      defect, also leaves staging's backend3 ready.
-#   5. dry-run: import_mysql mode:dry-run, with the uploads copy mounted
+#      defect, also leaves it ready.
+#   4. dry-run: import_mysql mode:dry-run, with the uploads copy mounted
 #      read-only. It exits non-zero when it finds any defect, refusal or
 #      constraint failure, after listing every one in its report, so until
 #      the resolution file in the image covers every defect, the runs end
 #      here, by design.
-#   6. apply: import_mysql mode:apply into the same database, which the dry
+#   5. apply: import_mysql mode:apply into the same database, which the dry
 #      run rolled back, writing the inline images it extracts into the
 #      uploads copy (only files that are not there yet).
 # The import refuses a database whose import tables hold a row, which is why
@@ -126,19 +125,16 @@
 # first step, without counting a failure, once the old pod has stopped.
 # Starting again from the beginning is what makes a cut-off run safe: the
 # load drops and reloads the whole MySQL database, the PostgreSQL database is
-# dropped and created again, a second restart of backend3 only starts another
-# pod, each import runs in one transaction, which a lost connection rolls
-# back, an apply accepts the inline images that an earlier apply wrote when
-# their bytes are equal, and each attempt writes its reports into a new
-# directory.
+# dropped and created again, each import runs in one transaction, which a
+# lost connection rolls back, an apply accepts the inline images that an
+# earlier apply wrote when their bytes are equal, and each attempt writes its
+# reports into a new directory.
 #
 # Security: restricted-v2 with the namespace's arbitrary UID and read-only
-# root file systems; all four images run as any UID. Every pod of the
+# root file systems; all three images run as any UID. Every pod of the
 # namespace gets the same UID, so the reports (mode 0600) can be read by the
-# next run and by any pod that mounts the claim. Only restart-backend3 gets an
-# API token, that of the ServiceAccount nightly-rehearsal, whose Role allows
-# only restarting and watching the Deployment backend3
-# (rbac-nightly-rehearsal.yaml); no other step mounts it.
+# next run and by any pod that mounts the claim. No step calls the API, so
+# the pod mounts no API token.
 apiVersion: batch/v1
 kind: CronJob
 metadata:
@@ -149,12 +145,12 @@ spec:
   # 05:00 Budapest time: after the workstation's daily backup (03:30, give or
   # take a quarter of an hour) and the copy of its dump and the uploads to
   # staging, so that a night with the workstation on rehearses that night's
-  # dump; before the working day, because staging's backend3 is out of its
-  # Service from recreate-database until restart-backend3 has finished, and
-  # then serves an empty database until the apply has committed (a run that
-  # ends before the apply leaves it empty until the next clean run); and
-  # outside the hour that a daylight saving change skips or repeats
-  # (02:00-03:00).
+  # dump; before the working day, because staging's backend3 fails its
+  # readiness check from recreate-database until migrate has finished, which
+  # can take it out of its Service, and then serves an empty database until
+  # the apply has committed (a run that ends before the apply leaves it empty
+  # until the next clean run); and outside the hour that a daylight saving
+  # change skips or repeats (02:00-03:00).
   schedule: "0 5 * * *"
   timeZone: Europe/Budapest
   # One run at a time: two would drop and load the databases under each
@@ -203,9 +199,7 @@ spec:
           # A failed step fails the pod (required by podFailurePolicy); the
           # pod stays, with its logs, for diagnosis.
           restartPolicy: Never
-          # Its token reaches only restart-backend3 (the api-token volume);
-          # the pod mounts none by itself.
-          serviceAccountName: nightly-rehearsal
+          # No step calls the API, so no container gets a token.
           automountServiceAccountToken: false
           enableServiceLinks: false
           securityContext:
@@ -392,60 +386,6 @@ spec:
                   drop:
                     - ALL
                 readOnlyRootFilesystem: true
-            - name: restart-backend3
-              # Restarts staging's backend3 so that its new pod's server start
-              # creates the job queue table on the new database (step 4 in
-              # the header), then waits until that pod is ready and the old
-              # one is gone, ten minutes at most. The restart sets the
-              # annotation kubectl.kubernetes.io/restartedAt in the
-              # Deployment's pod template, as Argo CD's own restart action
-              # does. No manifest sets that annotation, so a sync leaves it
-              # and the Application stays in sync.
-              #
-              # The OpenShift CLI image of the hub's release (OCP 5.0), on
-              # RHEL 9, which the hub's CPUs run. It comes from
-              # registry.redhat.io with the hub's cluster pull secret, as the
-              # hub's Red Hat operators do. Pinned by digest, as the other
-              # images without an Image Updater entry are; move it when the
-              # hub moves to another minor.
-              image: registry.redhat.io/openshift5/ose-cli-rhel9:v5.0.0-202611241947.p2.g5f5d126.assembly.stream.el9@sha256:0ca5b5b0e72572e08ed850e26ea17c22f52e1fd60ae06c66d885041dadcf14eb
-              imagePullPolicy: IfNotPresent
-              command:
-                - bash
-                - -c
-              args:
-                - |
-                  set -euo pipefail
-                  oc rollout restart deployment/backend3 -n verseghy-website-staging
-                  oc rollout status deployment/backend3 -n verseghy-website-staging --timeout=10m
-              env:
-                # oc writes its discovery cache under HOME; the root file
-                # system is read-only.
-                - name: HOME
-                  value: /tmp
-              # Two API calls and a watch; not measured, the limit leaves oc
-              # room.
-              resources:
-                requests:
-                  cpu: 10m
-                  memory: 32Mi
-                limits:
-                  cpu: 200m
-                  memory: 256Mi
-              securityContext:
-                allowPrivilegeEscalation: false
-                capabilities:
-                  drop:
-                    - ALL
-                readOnlyRootFilesystem: true
-              volumeMounts:
-                # Where oc looks for the token, the CA and the namespace
-                # inside a pod.
-                - name: api-token
-                  mountPath: /var/run/secrets/kubernetes.io/serviceaccount
-                  readOnly: true
-                - name: tmp
-                  mountPath: /tmp
             - name: dry-run
               # Image and environment: the backend3 Deployment's
               # (kustomization.yaml). A shell runs the task, because
@@ -587,28 +527,7 @@ spec:
             # Scratch space of the import steps, which run without TMPDIR: a
             # dry run puts the inline images it extracts into a temporary
             # directory instead of the uploads copy. The legacy data is about
-            # 6 MiB. restart-backend3 keeps oc's cache here too.
+            # 6 MiB.
             - name: tmp
               emptyDir:
                 sizeLimit: 256Mi
-            # The API token of the ServiceAccount nightly-rehearsal
-            # (rbac-nightly-rehearsal.yaml), with the cluster's CA and the
-            # namespace, laid out as the token that a pod gets by default.
-            # Only restart-backend3 mounts it. The kubelet renews the token
-            # before it expires.
-            - name: api-token
-              projected:
-                sources:
-                  - serviceAccountToken:
-                      path: token
-                      expirationSeconds: 3600
-                  - configMap:
-                      name: kube-root-ca.crt
-                      items:
-                        - key: ca.crt
-                          path: ca.crt
-                  - downwardAPI:
-                      items:
-                        - path: namespace
-                          fieldRef:
-                            fieldPath: metadata.namespace
