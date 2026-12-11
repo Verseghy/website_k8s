@@ -64,6 +64,48 @@ one says why it holds.
   application command such as `php artisan migrate`, `db:seed` or `db:wipe` in
   the Laravel `backend` pod, neither through `oc exec`, `oc rsh` or `oc debug`
   nor through a remote host. They hold live data, and a human operates them.
+  The one exception, to this rule and to the pull-request rule above, is
+  staging's nightly rehearsal, next.
+- **Agents may start staging's nightly rehearsal by hand and read its runs,
+  and nothing else of it.** The CronJob `nightly-rehearsal` in
+  `verseghy-website-staging` on the hub
+  (`verseghy-website/staging/backend3/cronjob-nightly-rehearsal.yaml`) loads
+  the newest production dump into staging's throwaway MySQL, recreates
+  staging's PostgreSQL database and runs backend3's import into it. It is the
+  planned way to test the import against a copy of production data, and its
+  logs carry the import's report that agents work from (each import step
+  prints its `summary.json` there). A Job started from it runs the CronJob's
+  reviewed template and is no manifest that auto-sync would replace, so the
+  pull-request rule's reasons do not hold for it. Two things are allowed:
+  1. Start one run with
+     `oc create job -n verseghy-website-staging --from=cronjob/nightly-rehearsal nightly-rehearsal-$(date -u +%Y%m%d%H%M)`,
+     only after `oc get jobs -n verseghy-website-staging` shows every Job
+     there as `Complete` or `Failed`, and not between 04:00 and 06:00
+     Budapest time (`TZ=Europe/Budapest date`). A run drops and reloads both
+     databases, also under a run that is still going and under
+     `backend3-db-migrate`, the PreSync migration of a sync of
+     `verseghy-website-staging-backend3`; and `concurrencyPolicy: Forbid`
+     does not see a run started by hand, so the scheduled run (05:00, or up
+     to an hour late) would start on top of it.
+  2. Read the CronJob, its Jobs and their pods with `oc get`, `oc describe`
+     and `oc logs`: status, events and logs, for example
+     `oc logs -n verseghy-website-staging job/<job> -c dry-run` (or
+     `-c apply`, `-c load-dump`). The CronJob's `UnexpectedJob` warning
+     about a run started by hand is expected.
+
+  Nothing else: no database client; no `oc exec`, `oc rsh`, `oc debug` or
+  `oc port-forward` into a database or into the rehearsal's pods, and no pod
+  of your own that mounts the rehearsal volume (`rehearsal-pv-claim`), whose
+  dumps hold production's personal data and whose reports draft content
+  (`report.md`), so both are for a human; no edit, patch, suspend or delete
+  of the CronJob or its Jobs, because a run that hangs or has to stop is for
+  a human. The exception covers no other CronJob, no other namespace and
+  nothing on the edge (production). The guardrails below check only part of
+  these limits: they block a database client run through `oc exec`,
+  `oc rsh` or `oc debug` and a port-forward to a database port, but allow
+  `oc delete job`, `oc patch cronjob`, `oc exec` or `oc rsh` without a
+  client, a pod that mounts the rehearsal volume, and `oc create job --from`
+  of any CronJob in any namespace, so the rest holds by this rule alone.
 
 ## Builds and images
 
