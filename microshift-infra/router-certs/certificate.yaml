@@ -1,3 +1,6 @@
+# The edge router's certificate, served for every Route on the MicroShift edge
+# (no Route has a certificate of its own). ECDSA P-384 key; every issuance
+# generates a new key.
 apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
@@ -10,7 +13,7 @@ spec:
     kind: ClusterIssuer
   privateKey:
     algorithm: ECDSA
-    size: 256
+    size: 384
     rotationPolicy: Always
   dnsNames:
     - "*.microshift.verseghy-gimnazium.net"
