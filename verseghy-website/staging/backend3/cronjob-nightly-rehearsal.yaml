@@ -117,6 +117,20 @@
 # report.md holds draft content: it stays on the volume, and is read in a pod
 # that mounts the claim.
 #
+# Where it runs: the uploads copy is a ReadWriteOnce volume, which one node at
+# a time can mount. So the pod runs on the node of staging's backend3, and
+# when it starts first, backend3 follows it (the label
+# verseghy.net/mounts-uploads and the affinity below;
+# ../data/uploads-persistentvolumeclaim.yaml has the rule). When that node
+# takes no new pod, because it is cordoned or full, the pod stays Pending, and
+# a run that never starts changes no database. The hour of
+# activeDeadlineSeconds counts this wait: when it is over, the Job fails with
+# the reason DeadlineExceeded, and Kubernetes deletes the pod. Such a night
+# leaves no log and no report, only the failed Job:
+#   oc get jobs -n verseghy-website-staging             (Failed)
+#   oc describe job -n verseghy-website-staging <job>   (DeadlineExceeded)
+# Nothing here sends an alert for a failed night, this one included.
+#
 # Evictions: the hub's descheduler moves pods off busy nodes. It honours
 # prefer-no-eviction (its noEvictionPolicy is Mandatory), so it leaves a
 # running rehearsal alone (the annotation below), as it leaves the staging
@@ -186,12 +200,17 @@ spec:
       # A run takes minutes: the data is about 6 MiB, and the image pulls of
       # a node's first run take longest. The hour bounds a run that hangs,
       # also across restarts after disruptions, well before the working day.
+      # It is set on the Job, not on the pod, because only the Job's counts
+      # the time that a pod waits for its node ("Where it runs" above).
       activeDeadlineSeconds: 3600
       template:
         metadata:
           # Not app: backend3, so the Service never sends traffic to this pod.
+          # The second label ties it to the other pods that mount the uploads
+          # copy (the affinity below).
           labels:
             app: nightly-rehearsal
+            verseghy.net/mounts-uploads: "true"
           annotations:
             openshift.io/required-scc: restricted-v2
             descheduler.alpha.kubernetes.io/prefer-no-eviction: "true"
@@ -202,13 +221,23 @@ spec:
           # No step calls the API, so no container gets a token.
           automountServiceAccountToken: false
           enableServiceLinks: false
+          # The node of the pods that mount the uploads copy, staging's
+          # backend3 among them; any node when none runs. Equal to the
+          # affinity that kustomization.yaml gives backend3.
+          affinity:
+            podAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                - labelSelector:
+                    matchLabels:
+                      verseghy.net/mounts-uploads: "true"
+                  topologyKey: kubernetes.io/hostname
           securityContext:
             runAsNonRoot: true
             seccompProfile:
               type: RuntimeDefault
-            # Both volumes are CephFS: walk them for the fsGroup only while
-            # their root does not have it yet, as backend3 does for the
-            # uploads copy.
+            # For both volumes: walk them for the fsGroup only while their
+            # root does not have it yet, as backend3 does for the uploads
+            # copy.
             fsGroupChangePolicy: OnRootMismatch
           initContainers:
             - name: load-dump

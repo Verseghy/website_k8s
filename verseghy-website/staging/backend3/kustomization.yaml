@@ -8,9 +8,10 @@
 #     values under the edge's key names (../data/externalsecret.yaml);
 #   - staging's URLs (environment.yaml);
 #   - the uploads mount of ../../backend3 at /data, which here mounts
-#     staging's copy of the uploads volume: a ReadWriteMany claim of the same
-#     name (../data/uploads-persistentvolumeclaim.yaml), so the rolling
-#     update's second pod can mount it on any node;
+#     staging's copy of the uploads volume: a ReadWriteOnce claim of the same
+#     name (../data/uploads-persistentvolumeclaim.yaml), which one node at a
+#     time can mount. The edge has one node, the hub has three, so a patch
+#     below keeps the pods that mount it on the same one;
 #   - a host on the hub's apps domain that only private addresses can reach;
 #   - and one CronJob of staging's own, the nightly rehearsal of the import
 #     (cronjob-nightly-rehearsal.yaml), which runs the Deployment's image with
@@ -19,7 +20,9 @@
 # Everything that ../../backend3 gains later lands here as well, whatever its
 # name: Routes get the staging host and the allowlist below, CronJobs are
 # dropped, and a Deployment or Job gets environment.yaml, whose checks fail the
-# build unless its environment has the layout that the patch expects.
+# build unless its environment has the layout that the patch expects. One that
+# mounts the uploads volume also needs the label and the affinity of the
+# uploads patch below; nothing checks that.
 #
 # The migration Job needs PostgreSQL and backend-secrets from ../data. If the
 # first sync of this Application runs before they are ready, the Job fails
@@ -53,6 +56,45 @@ patches:
       group: (apps|batch)
       kind: (Deployment|Job)
     path: environment.yaml
+  # The uploads volume is ReadWriteOnce, so every pod that mounts it runs on
+  # the same node: each has this label and requires a node where a pod with it
+  # runs. The first one may go to any node, because its own label counts. The
+  # rehearsal has both too. ../data/uploads-persistentvolumeclaim.yaml says
+  # what the rule does when a node drains, is full or fails.
+  #
+  # The strategy stays the edge's, RollingUpdate with one extra pod: the new
+  # pod goes to the old one's node, where both mount the volume, as on the
+  # edge. When that node has no room for it, the rollout waits and the old pod
+  # keeps serving.
+  #
+  # prefer-no-eviction keeps the hub's descheduler from evicting the pod
+  # (../data/kustomization.yaml). It could not move it to a less busy node:
+  # the replacement is placed while the old pod is still stopping, so the
+  # affinity sends it back to the same node.
+  - target:
+      group: apps
+      kind: Deployment
+      name: backend3
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: unused
+      spec:
+        template:
+          metadata:
+            labels:
+              verseghy.net/mounts-uploads: "true"
+            annotations:
+              descheduler.alpha.kubernetes.io/prefer-no-eviction: "true"
+          spec:
+            affinity:
+              podAffinity:
+                requiredDuringSchedulingIgnoredDuringExecution:
+                  - labelSelector:
+                      matchLabels:
+                        verseghy.net/mounts-uploads: "true"
+                    topologyKey: kubernetes.io/hostname
   # Every Route: staging's host, and only private source addresses.
   #
   # The host is on the hub's apps domain, under its default wildcard
