@@ -4,8 +4,8 @@
 # backend2 and takes no public traffic from them: the public site keeps
 # calling backend2 until a later change switches it.
 #
-# One images entry serves the Deployment, the migration Job and both
-# CronJobs, so a tag change moves all four together and the migration Job
+# One images entry serves the Deployment, the migration Job and the
+# CronJobs, so a tag change moves them all together and the migration Job
 # always runs the image that the new pods start. The first tag was set by
 # hand: the full SHA of a website_backend3 master commit whose
 # Pipelines-as-Code build succeeded. Image Updater now follows the image
@@ -19,6 +19,8 @@ kind: Kustomization
 resources:
   - cronjob-jobs-purge.yaml
   - cronjob-jobs-tidy.yaml
+  - cronjob-login-throttle-purge.yaml
+  - cronjob-media-trash-purge.yaml
   - deployment.yaml
   - job-db-migrate.yaml
   - route-api-admin.yaml

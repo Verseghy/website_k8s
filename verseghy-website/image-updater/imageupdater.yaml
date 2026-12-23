@@ -46,8 +46,8 @@ spec:
             allowTags: 'regexp:^[0-9a-f]{40}$'
             pullSecret: "pullsecret:verseghy/ghcr-pull-secret"
     # One images entry in verseghy-website/backend3/kustomization.yaml serves
-    # the Deployment, the migration Job and both CronJobs, so a bump PR moves
-    # all four, and the sync after its merge runs the new image's migrations
+    # the Deployment, the migration Job and the CronJobs, so a bump PR moves
+    # them all, and the sync after its merge runs the new image's migrations
     # before any new pod starts. verseghy-website/backend3/job-db-migrate.yaml
     # says when such a PR has to wait.
     - namePattern: verseghy-website-backend3

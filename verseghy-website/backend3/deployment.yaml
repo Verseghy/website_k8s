@@ -8,7 +8,7 @@
 # template, so a pod start never changes the schema.
 #
 # The environment is the same in every backend3 process: this Deployment,
-# job-db-migrate.yaml and both CronJobs. config/production.yaml in the image
+# job-db-migrate.yaml and the CronJobs. config/production.yaml in the image
 # reads it, and every command, `jobs tidy` and `db migrate` included, refuses
 # to start when a variable without a default (HOST, DATABASE_URL, JWT_SECRET,
 # TOTP_ENCRYPTION_KEY) is missing. It also refuses to start when JWT_SECRET
@@ -16,7 +16,7 @@
 # trailing newline) of at least 64 bytes, or is one of the throwaway keys
 # that backend3 publishes for local runs. With such a secret the migration
 # Job fails, and with it the sync, before any new pod starts; a pod that
-# restarts outside a sync does not start again. Change all four files
+# restarts outside a sync does not start again. Change all these files
 # together.
 #
 # It runs under restricted-v2 with an arbitrary UID. The pod template requires
