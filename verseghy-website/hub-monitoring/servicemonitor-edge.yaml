@@ -1,0 +1,108 @@
+# The metrics ports of backend3, the media server and PostgreSQL on the edge.
+# Prometheus reads them through the edge's API server, as the account that
+# ../hub-metrics-reader/kustomization.yaml describes.
+#
+# A ServiceMonitor finds its targets through Services of its own namespace,
+# and here a Service cannot stand for an address outside the cluster: that
+# takes an EndpointSlice written by hand, and OpenShift GitOps leaves
+# EndpointSlices out of its syncs by default. So this one selects the
+# blackbox exporter's Service, whose pod gives one target for each endpoint
+# below, and the endpoint then replaces the target's address with the API
+# server's. The exporter itself is not asked, and its pod need not be ready.
+# While it has no pod at all there is no target, and no `up` series either: the
+# alert MetricsTargetDown (rules/prometheusrule.yaml) looks for missing series
+# too.
+#
+# When the API server gets another name or port, change it in all three
+# endpoints. Prometheus checks the server's certificate for that name against
+# the CA in configmap-edge-api-ca.yaml.
+#
+# While the ConfigMap edge-api-ca or the Secret edge-metrics-token is missing,
+# the monitoring stack rejects this whole ServiceMonitor, which is why the
+# probes have one of their own. In the first sync that lasts until the Secret
+# has come from 1Password (externalsecret-edge-token.yaml).
+#
+# action: replace is the API server's default, written out so that Argo CD
+# does not report the object OutOfSync.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: edge
+spec:
+  serviceDiscoveryRole: EndpointSlice
+  selector:
+    matchLabels:
+      app: blackbox-exporter
+  endpoints:
+    - port: http
+      scheme: https
+      path: /api/v1/namespaces/verseghy/services/backend3:metrics/proxy/metrics
+      authorization:
+        type: Bearer
+        credentials:
+          name: edge-metrics-token
+          key: token
+      tlsConfig:
+        ca:
+          configMap:
+            name: edge-api-ca
+            key: ca.crt
+      interval: 60s
+      scrapeTimeout: 10s
+      relabelings:
+        - action: replace
+          targetLabel: __address__
+          replacement: api.microshift.verseghy-gimnazium.net:6443
+        - action: replace
+          targetLabel: job
+          replacement: backend3
+        - action: labeldrop
+          regex: pod|container|service|endpoint
+    - port: http
+      scheme: https
+      path: /api/v1/namespaces/verseghy/services/media:metrics/proxy/metrics
+      authorization:
+        type: Bearer
+        credentials:
+          name: edge-metrics-token
+          key: token
+      tlsConfig:
+        ca:
+          configMap:
+            name: edge-api-ca
+            key: ca.crt
+      interval: 60s
+      scrapeTimeout: 10s
+      relabelings:
+        - action: replace
+          targetLabel: __address__
+          replacement: api.microshift.verseghy-gimnazium.net:6443
+        - action: replace
+          targetLabel: job
+          replacement: media
+        - action: labeldrop
+          regex: pod|container|service|endpoint
+    - port: http
+      scheme: https
+      path: /api/v1/namespaces/verseghy/services/postgres:metrics/proxy/metrics
+      authorization:
+        type: Bearer
+        credentials:
+          name: edge-metrics-token
+          key: token
+      tlsConfig:
+        ca:
+          configMap:
+            name: edge-api-ca
+            key: ca.crt
+      interval: 60s
+      scrapeTimeout: 10s
+      relabelings:
+        - action: replace
+          targetLabel: __address__
+          replacement: api.microshift.verseghy-gimnazium.net:6443
+        - action: replace
+          targetLabel: job
+          replacement: postgres
+        - action: labeldrop
+          regex: pod|container|service|endpoint
