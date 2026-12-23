@@ -1,6 +1,8 @@
-# The Routes target the http port only. The metrics port serves /metrics
-# inside the cluster, for the hub's monitoring to scrape later; no Route
-# targets it, so the metrics are never public.
+# The Routes target the http port only. The metrics port serves /metrics to
+# the hub's monitoring, which reads it through the edge's API server and needs
+# the names of the Service and of the port as they are
+# (../hub-metrics-reader/role.yaml). No Route targets it, so the metrics are
+# never public.
 apiVersion: v1
 kind: Service
 metadata:

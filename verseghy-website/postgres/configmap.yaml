@@ -19,6 +19,24 @@ data:
     # (backend3 and its jobs through the Service).
     local   all       all                         scram-sha-256
     host    all       all                all      scram-sha-256
+  # The web configuration of the metrics exporter in the same pod
+  # (--web.config.file in deployment.yaml). After a burst of five, the
+  # exporter answers one request every five seconds, to spare the database's
+  # connections. The limit counts all paths and all clients together. The
+  # hub's monitoring asks twice a minute, so the burst is nearly always there
+  # for requests by hand. Past the limit the answer is 429. A scrape that gets
+  # it has failed, so when that lasts, the hub's alert MetricsTargetDown
+  # fires, which is wanted.
+  #
+  # The exporter takes the limit from this file only when it starts, so after
+  # a change here restart the pod. It must be able to read the file at any
+  # time: it parses it again for every request and answers 500 when it cannot,
+  # and it does not start with a file that it refuses, which takes the
+  # database out of its Service.
+  exporter-web.yml: |
+    rate_limit:
+      interval: 5s
+      burst: 5
   # The image runs this once, when it initialises an empty data directory,
   # as the superuser over the Unix socket. It never runs again, so editing it
   # changes nothing in an existing database.
