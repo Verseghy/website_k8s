@@ -1,0 +1,19 @@
+# The edge's side of the hub's monitoring: a ServiceAccount that may read the
+# metrics ports of backend3, the media server and PostgreSQL, and nothing
+# else (Application verseghy-website-hub-metrics-reader).
+#
+# No Route targets those ports, and nothing on the edge scrapes them. The
+# hub's Prometheus sends its requests to the edge's API server, with this
+# account's token, and the API server forwards each one to the Service:
+#
+#   /api/v1/namespaces/verseghy/services/<service>:metrics/proxy/metrics
+#
+# So the edge runs no pod for monitoring. The API server does not pass the
+# token on to the pods.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - role.yaml
+  - rolebinding.yaml
+  - secret.yaml
+  - serviceaccount.yaml

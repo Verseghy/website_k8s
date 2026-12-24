@@ -76,7 +76,7 @@ spec:
           ports:
             - name: http
               containerPort: 5150
-            # /metrics, for the hub's monitoring to scrape later. The Service
+            # /metrics, for the hub's monitoring to scrape. The Service
             # exposes it inside the cluster; no Route targets it.
             - name: metrics
               containerPort: 9464

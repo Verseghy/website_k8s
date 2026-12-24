@@ -12,8 +12,10 @@
 # would run the image as its own user, root, which runAsNonRoot refuses.
 #
 # The database, its role and the exporter's role come from 10-roles.sh in
-# configmap.yaml on the first start. Changes to the settings below take
-# effect at the next pod start.
+# configmap.yaml on the first start. A change of the settings below replaces
+# the pod. A change of configmap.yaml alone does not: the server reads its
+# pg_hba.conf again on a reload, and the exporter takes the request limit from
+# its exporter-web.yml only when it starts.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -151,13 +153,16 @@ spec:
         # over the shared Unix socket (pg_hba.conf). It has no probes: a
         # failing readiness check would take the database out of its Service.
         # A crash-looping exporter does that too, so its image is pinned by
-        # digest and bumped by hand, not by Image Updater.
+        # digest and bumped by hand, not by Image Updater, and a change of its
+        # web configuration is first tried with that image.
         - name: exporter
           image: quay.io/prometheuscommunity/postgres-exporter:v0.20.1@sha256:ac5ec343104fae0e2d84a27bb8d69b38430a11910c5382cad85d478d2bab713e
           args:
             # PostgreSQL 17 moved the checkpoint statistics to
             # pg_stat_checkpointer; this collector is off by default.
             - --collector.stat_checkpointer
+            # The limit on requests (exporter-web.yml in configmap.yaml).
+            - --web.config.file=/etc/postgres-exporter/web.yml
           env:
             - name: DATA_SOURCE_NAME
               value: host=/var/run/postgresql user=postgres_exporter dbname=verseghy sslmode=disable
@@ -181,6 +186,9 @@ spec:
             - name: run
               mountPath: /var/run/postgresql
               readOnly: true
+            - name: exporter-web
+              mountPath: /etc/postgres-exporter
+              readOnly: true
       volumes:
         - name: data
           persistentVolumeClaim:
@@ -197,6 +205,12 @@ spec:
             items:
               - key: pg_hba.conf
                 path: pg_hba.conf
+        - name: exporter-web
+          configMap:
+            name: postgres
+            items:
+              - key: exporter-web.yml
+                path: web.yml
         - name: initdb
           configMap:
             name: postgres

@@ -1,0 +1,20 @@
+# Each name is <Service>:<port name>, compared as one string with the name in
+# the request's path. The number of the port, another port of the same Service
+# or a scheme prefix (https:backend3:metrics) is another name and is refused.
+# So a Service or a metrics port that is renamed is renamed here too, and in
+# the path with which the hub asks for it, or the hub loses that target.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: hub-metrics-reader
+rules:
+  - apiGroups:
+      - ""
+    resources:
+      - services/proxy
+    resourceNames:
+      - backend3:metrics
+      - media:metrics
+      - postgres:metrics
+    verbs:
+      - get

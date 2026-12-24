@@ -8,6 +8,7 @@ kind: Kustomization
 resources:
   - configmap.yaml
   - deployment.yaml
+  - networkpolicy.yaml
   - persistentvolumeclaim.yaml
   - service.yaml
 images:

@@ -1,5 +1,8 @@
-# No Route targets this Service: the database and the exporter's /metrics
-# are reachable only inside the cluster.
+# No Route targets this Service: the database is reachable only inside the
+# cluster, and the exporter's /metrics there and by the hub's monitoring,
+# which reads it through the edge's API server and needs the names of the
+# Service and of the metrics port as they are
+# (../hub-metrics-reader/role.yaml).
 apiVersion: v1
 kind: Service
 metadata:

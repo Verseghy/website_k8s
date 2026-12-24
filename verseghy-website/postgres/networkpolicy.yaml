@@ -1,0 +1,19 @@
+# The pod answers connections and opens none, so it gets no outgoing ones.
+# The metrics exporter reads the database over the Unix socket that the two
+# containers share, and PostgreSQL has no standby, no archive command and no
+# foreign server. Something that has to connect out, such as WAL archiving,
+# needs an egress rule here first.
+#
+# Only Egress is listed, so this policy does not limit who connects to the
+# pod, and the answers to those connections pass. The probes run inside the
+# container and use no pod network.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: postgres-no-egress
+spec:
+  podSelector:
+    matchLabels:
+      app: postgres
+  policyTypes:
+    - Egress
