@@ -12,9 +12,10 @@
 # workload than the rehearsal mounts it, apart from a short-lived pod that
 # copies a dump in or reads a report.
 #
-# ReadWriteMany, on the hub's CephFS class (ODF ocs-storagecluster-cephfs),
-# like the uploads copy: the rehearsal's pod and a pod that copies a dump in
-# or reads a report can then run on different nodes of the hub at once.
+# ReadWriteMany, on the hub's CephFS class (ODF ocs-storagecluster-cephfs):
+# the rehearsal's pod and a pod that copies a dump in or reads a report can
+# then run on different nodes of the hub at once, unless they also mount the
+# uploads copy, which keeps its pods on one node.
 #
 # Size: a gzipped dump is a few MB, and one run's reports some tens of MB at
 # most (report.md holds a diff of every changed body, of about 6 MiB of

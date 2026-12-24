@@ -11,17 +11,52 @@
 # the copy lacks, authors_images/ included; a mirror would also delete the
 # inline images that earlier imports wrote here.
 #
-# ReadWriteMany, on the hub's CephFS class (ODF ocs-storagecluster-cephfs):
-# the hub has three schedulable nodes, so the pods that share this volume can
-# run on different nodes, which a ReadWriteOnce volume does not allow. Pinning
-# all of them to one node with pod affinity would also work, but would tie
-# every one of them to wherever the first runs, and stop them all while that
-# node drains; with CephFS each pod mounts the volume on any node. (On the
-# edge, pods share one ReadWriteOnce volume only because it has one node.)
+# Block storage, ReadWriteOnce, as production's volume is: the hub's ceph-rbd
+# class (ODF ocs-storagecluster-ceph-rbd) with an ext4 file system. backend3
+# puts an upload in place, moves and replaces files and fills its media trash
+# with the Linux call renameat2 and a flag (RENAME_NOREPLACE, which never
+# overwrites, or RENAME_EXCHANGE, which swaps two files). ext4 has both; the
+# Linux CephFS client refuses every flag, so on the hub's CephFS class none of
+# this can work.
+#
+# What it costs: one node at a time can mount the volume, and the hub has
+# three schedulable nodes (the edge has one). So every pod that mounts this
+# claim has to run on the same node, and has:
+#   - the label verseghy.net/mounts-uploads: "true";
+#   - a required pod affinity to that label, with the topologyKey
+#     kubernetes.io/hostname;
+#   - the SCC restricted-v2 (openshift.io/required-scc), which gives all of
+#     them the namespace's SELinux label and fsGroup, so that one mounted
+#     volume serves them all.
+# backend3 and the rehearsal have all three (../backend3). The media server,
+# when it comes, and the pod that pushes the copy need them as well: a pod
+# without the affinity can land on another node, where it waits in
+# ContainerCreating (FailedAttachVolume, Multi-Attach error) while another pod
+# has the volume.
+#
+# How the rule behaves:
+#   - No pod with the label runs: the first one, whichever it is, may go to
+#     any node, because its own label satisfies its rule. The finished pods of
+#     earlier rehearsals do not count.
+#   - One runs or is still stopping: the next one goes to its node, the
+#     second pod of backend3's rolling update too.
+#   - The node drains: the replacements stay Pending until the last of these
+#     pods has stopped, and can stay so for up to about five minutes more:
+#     the end of that pod does not make the scheduler try them again, only its
+#     regular retry does. Then they start together on another node. Staging's
+#     backend3 is down until then.
+#   - The node takes no new pod (cordoned, or full) but still runs one of
+#     them: a new one stays Pending. A rollout waits while the old backend3
+#     pod keeps serving, and the rehearsal ends at its deadline.
+#   - The node fails: they wait for it to come back or to be removed from the
+#     cluster. The volume stays attached to it for as long, with or without
+#     the rule.
+# No node is pinned by name: when that node is drained or gone, staging would
+# stay down until somebody changes Git.
 #
 # Size: production's claim, so a full copy always fits; the volume holds
-# about 3 GB today. CephFS enforces the size as a quota and stores only what
-# is written.
+# about 3 GB today. The class can expand a claim. Its class and access mode
+# cannot be changed: that takes a new claim, and the copy pushed again.
 #
 # Argo CD keeps this claim when the Application is deleted and never prunes
 # it, because restoring the copy takes a long push. Its PV has reclaim policy
@@ -34,8 +69,9 @@ metadata:
     argocd.argoproj.io/sync-options: Delete=false,Prune=false
 spec:
   accessModes:
-    - ReadWriteMany
-  storageClassName: ocs-storagecluster-cephfs
+    - ReadWriteOnce
+  volumeMode: Filesystem
+  storageClassName: ocs-storagecluster-ceph-rbd
   resources:
     requests:
       storage: 30Gi
