@@ -63,7 +63,7 @@ configMapGenerator:
       - nginx.conf
 generatorOptions:
   annotations:
-    verseghy.net/website-backend3-commit: a968518086a6dde33be9dcf7637e82baf4f497d1
+    verseghy.net/website-backend3-commit: 1dba3ca0a8d673cdaeb8864e235061bd0d4beadd
     # The ConfigMap of the previous copy stays in the cluster, because
     # auto-sync does not prune. This keeps it from marking the Application
     # OutOfSync; a human may prune it once the rollout has finished.
