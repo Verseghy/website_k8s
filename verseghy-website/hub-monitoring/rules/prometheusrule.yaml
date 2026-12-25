@@ -1,0 +1,321 @@
+# The alerts on the production site. severity critical means that the site or
+# a part of it is down, and warning that somebody should look within the day;
+# ../alertmanagerconfig.yaml repeats the first every hour and the second every
+# 12 hours. The thresholds are starting values, to be tuned on production's
+# own data.
+#
+# - summary says what is wrong and description what to do about it. Both are
+#   the text of the Discord message.
+# - job tells where a series comes from: backend3, media and postgres
+#   (../servicemonitor-edge.yaml) or blackbox-exporter
+#   (../servicemonitor-probes.yaml). A sum() loses that label, so the rules
+#   with one set it again: the routing uses it. $labels in a text holds only
+#   the labels of the expression's result, never the ones that a rule sets.
+# - The names of the metrics are those that backend3's image and the two
+#   exporters serve. A renamed metric makes its rule silent, not wrong, so
+#   change the rule before, or together with, the image that renames it.
+# - Every group is evaluated once a minute, as often as its series are
+#   scraped.
+#
+# Staging removes every group but backend3 by its position in the list
+# (../../staging/backend3/kustomization.yaml).
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: verseghy-website
+spec:
+  groups:
+    - name: public-urls
+      interval: 60s
+      rules:
+        - alert: PublicUrlDown
+          expr: probe_success{job="blackbox-exporter"} == 0
+          for: 3m
+          labels:
+            severity: critical
+          annotations:
+            summary: '{{ $labels.instance }} is down'
+            description: >-
+              Check the edge server, its router and the pod behind this
+              address; if every address is down at once, check the hub's own
+              internet connection first.
+        # Two names, because the platform Alertmanager mutes a warning while a
+        # critical alert of the same name fires in the namespace, also one for
+        # another host. Once a certificate has expired, its probe fails before
+        # it reads the date: these two end and PublicUrlDown fires.
+        - alert: CertificateExpiresWithin14Days
+          expr: probe_ssl_earliest_cert_expiry{job="blackbox-exporter"} - time() < 14 * 86400
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: 'The certificate of {{ $labels.instance }} expires in {{ $value | humanizeDuration }}'
+            description: >-
+              Find out why cert-manager on the edge has not renewed the
+              Certificate router-certs-custom in openshift-ingress, and renew
+              it.
+        - alert: CertificateExpiresWithin3Days
+          expr: probe_ssl_earliest_cert_expiry{job="blackbox-exporter"} - time() < 3 * 86400
+          for: 1h
+          labels:
+            severity: critical
+          annotations:
+            summary: 'The certificate of {{ $labels.instance }} expires in {{ $value | humanizeDuration }}'
+            description: >-
+              Renew the Certificate router-certs-custom in openshift-ingress on
+              the edge now: browsers refuse the site once it has expired.
+    - name: targets
+      interval: 60s
+      rules:
+        # up is 0 while a target does not answer, and missing while there is
+        # no target at all: when the monitoring stack rejects a ServiceMonitor,
+        # and when the blackbox exporter has no ready pod (its probes) or no
+        # pod at all (the edge's targets too). Without the absent() parts,
+        # every other alert here would then be silent and nothing would say so.
+        #
+        # The text speaks of media and postgres only, because
+        # ../alertmanagerconfig.yaml holds back this alert for backend3 while
+        # backend3's readiness URL is down.
+        - alert: MetricsTargetDown
+          expr: |-
+            up{job=~"backend3|media|postgres|blackbox-exporter"} == 0
+            or absent(up{job="backend3"})
+            or absent(up{job="media"})
+            or absent(up{job="postgres"})
+            or absent(up{job="blackbox-exporter"})
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'The hub cannot read the metrics of {{ $labels.job }}{{ with $labels.instance }} ({{ . }}){{ end }}'
+            description: >-
+              If blackbox-exporter is among them, check its pod in
+              verseghy-monitoring on the hub first: the other targets need it
+              too. If media and postgres fail together, check the way to the
+              edge (the token, its API server, the network); if only one fails,
+              check its pod and exporter there.
+    - name: backend3
+      interval: 60s
+      rules:
+        # backend3 leaves out the metrics of a source that it cannot read, and
+        # its scrape stays up. Then the rules below that need them are silent.
+        # One rule for each source, because absent() gives all three the same
+        # labels.
+        - alert: Backend3SourceUnreadable
+          expr: absent(loco_queue_jobs{job="backend3"}) and on() (up{job="backend3"} == 1)
+          for: 10m
+          labels:
+            severity: warning
+            source: job queue
+          annotations:
+            summary: backend3 cannot read its job queue
+            description: >-
+              Read backend3's log to find out why; until it can, the alerts
+              that need these metrics stay silent.
+        - alert: Backend3SourceUnreadable
+          expr: absent(db_client_connections{job="backend3"}) and on() (up{job="backend3"} == 1)
+          for: 10m
+          labels:
+            severity: warning
+            source: database pool
+          annotations:
+            summary: backend3 cannot read its database pool
+            description: >-
+              Read backend3's log to find out why; until it can, the alerts
+              that need these metrics stay silent.
+        - alert: Backend3SourceUnreadable
+          expr: absent(process_resident_memory_bytes{job="backend3"}) and on() (up{job="backend3"} == 1)
+          for: 10m
+          labels:
+            severity: warning
+            source: process statistics
+          annotations:
+            summary: backend3 cannot read its process statistics
+            description: >-
+              Read backend3's log to find out why; until it can, the alerts
+              that need these metrics stay silent.
+        # 499 is a request that the client gave up. The health checks of
+        # kubelet and of the probes count as requests too, about one every
+        # five seconds, and they lower the share while little else is asked.
+        - alert: Backend3ServerErrors
+          expr: |-
+            (
+              sum(rate(http_server_request_duration_seconds_count{job="backend3",status=~"5.."}[10m]))
+              /
+              sum(rate(http_server_request_duration_seconds_count{job="backend3",status!="499"}[10m]))
+            ) > 0.05
+            and
+            sum(rate(http_server_request_duration_seconds_count{job="backend3",status!="499"}[10m])) > 0.02
+          for: 10m
+          labels:
+            severity: critical
+            job: backend3
+          annotations:
+            summary: 'backend3 answers {{ $value | humanizePercentage }} of its requests with a server error'
+            description: >-
+              Read backend3's log with oc logs; 503 server_busy there means
+              that the sanitiser or the password hashing is saturated.
+        # Only reads. An upload is optimised while its request waits, and
+        # saving a text and signing in may wait for their turn, so those are
+        # slow without anything being wrong.
+        - alert: Backend3RouteSlow
+          expr: |-
+            histogram_quantile(0.95, sum by (route, le) (rate(http_server_request_duration_seconds_bucket{job="backend3",method="GET"}[15m]))) > 2.5
+            and
+            sum by (route) (rate(http_server_request_duration_seconds_count{job="backend3",method="GET"}[15m])) > 1 / 60
+          for: 15m
+          labels:
+            severity: warning
+            job: backend3
+          annotations:
+            summary: 'backend3 is slow on GET {{ $labels.route }}: 5% of the requests take longer than {{ $value | humanizeDuration }}'
+            description: >-
+              Look for the cause on this route, in backend3's log and in slow
+              database queries.
+        - alert: Backend3QueueStuck
+          expr: loco_queue_oldest_queued_job_age_seconds{job="backend3"} > 900
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'A job has waited {{ $value | humanizeDuration }} in the queue of backend3'
+            description: >-
+              The worker inside the backend3 process has stopped or is behind;
+              read backend3's log.
+        # A failed job stays in the table, so the count alone would keep the
+        # alert firing until somebody cleans up.
+        - alert: Backend3JobFailed
+          expr: delta(loco_queue_jobs{job="backend3",state="failed"}[30m]) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: 'A job in the queue of backend3 has failed'
+            description: >-
+              Read backend3's log for the reason, then retry the job with
+              backend3's jobs retry command or clean it up; it does not run
+              again by itself.
+        # The activity log has no entry for a locked client address, and none
+        # for an account that does not exist: backend3's log has a line for
+        # every refused request.
+        - alert: Backend3ClientAddressLocked
+          expr: increase(backend3_login_locks_total{job="backend3",target="address"}[15m]) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: 'backend3 has locked a client address after too many failed sign-ins'
+            description: >-
+              Find the address in backend3's log with oc logs (the refused
+              requests below /api/admin/auth, field remote_ip); if it is the
+              school's own, the editors there have to wait until the lock ends.
+        - alert: Backend3ManyAccountsLocked
+          expr: increase(backend3_login_locks_total{job="backend3",target="account"}[1h]) > 10
+          labels:
+            severity: warning
+          annotations:
+            summary: 'backend3 has locked {{ $value | printf "%.0f" }} accounts within an hour'
+            description: >-
+              Somebody may be guessing passwords; backend3's log shows from
+              where (field remote_ip), and its activity log shows the attempts
+              on accounts that exist.
+        - alert: Backend3ManyFailedSignIns
+          expr: increase(backend3_login_failures_total{job="backend3"}[1h]) > 100
+          labels:
+            severity: warning
+          annotations:
+            summary: 'backend3 has refused {{ $value | printf "%.0f" }} sign-ins within an hour'
+            description: >-
+              Somebody may be guessing passwords; backend3's log shows from
+              where (field remote_ip), and its activity log shows the attempts
+              on accounts that exist.
+        - alert: Backend3ManyThrottledSignIns
+          expr: increase(backend3_login_throttled_total{job="backend3"}[15m]) > 50
+          labels:
+            severity: warning
+          annotations:
+            summary: 'backend3 has throttled {{ $value | printf "%.0f" }} sign-ins within 15 minutes'
+            description: >-
+              Somebody may be guessing passwords; backend3's log shows from
+              where (field remote_ip), and its activity log shows the attempts
+              on accounts that exist.
+        # This and the next two fire on an increase, not on the value: the
+        # counters go back to 0 only when the pod restarts, long after the
+        # cause is gone.
+        - alert: Backend3StoredTextResanitized
+          expr: increase(backend3_rich_text_read_resanitized_total{job="backend3"}[15m]) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: 'backend3 had to sanitise stored texts ({{ $labels.entity }}) again while serving them'
+            description: >-
+              Run backend3's content_normalize task, which tags the stored
+              texts anew.
+        - alert: Backend3StoredTextRefused
+          expr: increase(backend3_rich_text_sanitize_failed_total{job="backend3"}[15m]) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: 'backend3 serves a stored text empty, because it could not be sanitised ({{ $labels.reason }})'
+            description: >-
+              Find the row and the reason in backend3's log, and correct that
+              text in the admin UI.
+        - alert: Backend3LogLinesDropped
+          expr: increase(backend3_log_lines_dropped_total{job="backend3"}[15m]) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: 'backend3 has dropped {{ $value | printf "%.0f" }} lines of its log within 15 minutes'
+            description: >-
+              Find out what floods the log; oc logs does not show the dropped
+              lines.
+        # The count makes sure that the 15 minutes were watched: right after a
+        # start, one busy moment would otherwise pass for all of them. 12 of
+        # the 15 scrapes, so that a few failed ones do not hide the alert.
+        - alert: Backend3DatabasePoolSaturated
+          expr: |-
+            max_over_time(db_client_connections{job="backend3",state="idle"}[15m]) == 0
+            and
+            count_over_time(db_client_connections{job="backend3",state="idle"}[15m]) >= 12
+          labels:
+            severity: warning
+          annotations:
+            summary: 'backend3 has had no idle database connection for 15 minutes'
+            description: >-
+              Look for slow queries in PostgreSQL, then check whether the pool
+              is large enough.
+        - alert: Backend3UploadsVolumeFull
+          expr: increase(media_uploads_total{job="backend3",outcome="no_space"}[1h]) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: 'backend3 has refused an upload, because the uploads volume is almost full'
+            description: >-
+              Free space on the volume of backend-pv-claim on the edge, or grow
+              it.
+    - name: exporters
+      interval: 60s
+      rules:
+        # 2 GiB is the size of postgres-pv-claim
+        # (../../postgres/persistentvolumeclaim.yaml): change both together.
+        # The write-ahead log shares the volume and is not in this sum.
+        - alert: PostgresVolumeFillingUp
+          expr: sum(pg_database_size_bytes{job="postgres"}) > 0.8 * 2 * 1024 ^ 3
+          for: 30m
+          labels:
+            severity: warning
+            job: postgres
+          annotations:
+            summary: 'The databases of PostgreSQL take {{ $value | humanize1024 }}B of their 2 GiB volume'
+            description: >-
+              Grow the volume of postgres-pv-claim on the edge before the
+              write-ahead log finds no more space on it.
+        # The exporter answers, but the server next to it in the pod does not.
+        - alert: ExporterLostServer
+          expr: pg_up{job="postgres"} == 0 or nginx_up{job="media"} == 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'The metrics exporter of {{ $labels.job }} cannot reach its server'
+            description: >-
+              Check the pod of this name on the edge: the exporter runs, but
+              the server beside it does not answer it.

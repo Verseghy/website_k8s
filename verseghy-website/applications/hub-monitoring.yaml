@@ -1,0 +1,32 @@
+# The hub's monitoring of the edge: probes, scrapes, alerts and their
+# delivery (verseghy-website/hub-monitoring/kustomization.yaml).
+#
+# Before the first sync, by hand:
+#   - create the two items in the 1Password vault Server that
+#     ../hub-monitoring/externalsecret-discord.yaml and
+#     ../hub-monitoring/externalsecret-edge-token.yaml read. A missing item is
+#     asked for again every few minutes, and these requests count towards the
+#     daily limit of the whole 1Password account;
+#   - create the namespace verseghy-monitoring with the label
+#     argocd.argoproj.io/managed-by=verseghy, for the reasons that
+#     staging-data.yaml gives;
+#   - create in it the Secret that ../hub-monitoring/secretstore.yaml names.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: verseghy-website-hub-monitoring
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  source:
+    path: verseghy-website/hub-monitoring
+    repoURL: 'https://github.com/Verseghy/website_k8s'
+    targetRevision: HEAD
+  destination:
+    name: in-cluster
+    namespace: verseghy-monitoring
+  syncPolicy:
+    automated: {}
+    syncOptions:
+      - ServerSideApply=true

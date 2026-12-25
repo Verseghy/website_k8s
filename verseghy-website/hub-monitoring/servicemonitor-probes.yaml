@@ -1,0 +1,114 @@
+# The public URLs, asked every minute through the blackbox exporter
+# (blackbox.yml says what counts as up). One endpoint per URL: OpenShift does
+# not support the Prometheus Operator's Probe resource, which would take a
+# list.
+#
+# Every endpoint puts its URL into the instance label. Without it, the four
+# would have the same labels, those of the exporter's pod, and their series
+# would collide. The pod's own labels are dropped, so that a new exporter pod
+# continues the series and an alert that is firing. job is the Service's name,
+# blackbox-exporter.
+#
+# Only a ready pod is asked (action: keep). Prometheus takes the others too,
+# so a new pod that does not become ready would give the same series as the old
+# one, which still runs beside it. While no pod is ready there is no target:
+# the alert MetricsTargetDown (rules/prometheusrule.yaml) looks for that too.
+#
+# action: replace is the API server's default, written out so that Argo CD
+# does not report the object OutOfSync.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: probes
+spec:
+  serviceDiscoveryRole: EndpointSlice
+  selector:
+    matchLabels:
+      app: blackbox-exporter
+  endpoints:
+    # The public site.
+    - port: http
+      path: /probe
+      params:
+        module:
+          - https_2xx
+        target:
+          - https://verseghy-gimnazium.net/
+      interval: 60s
+      scrapeTimeout: 10s
+      relabelings:
+        - action: keep
+          sourceLabels:
+            - __meta_kubernetes_endpointslice_endpoint_conditions_ready
+          regex: "true"
+        - action: replace
+          sourceLabels:
+            - __param_target
+          targetLabel: instance
+        - action: labeldrop
+          regex: pod|container|service|endpoint
+    # backend3 with its database and its job queue; it answers 503 when one of
+    # them fails. alertmanagerconfig.yaml names this URL.
+    - port: http
+      path: /probe
+      params:
+        module:
+          - https_2xx
+        target:
+          - https://backend3.microshift.verseghy-gimnazium.net/_readiness
+      interval: 60s
+      scrapeTimeout: 10s
+      relabelings:
+        - action: keep
+          sourceLabels:
+            - __meta_kubernetes_endpointslice_endpoint_conditions_ready
+          regex: "true"
+        - action: replace
+          sourceLabels:
+            - __param_target
+          targetLabel: instance
+        - action: labeldrop
+          regex: pod|container|service|endpoint
+    # The admin UI's page, which shows the sign-in.
+    - port: http
+      path: /probe
+      params:
+        module:
+          - https_2xx
+        target:
+          - https://backend3.microshift.verseghy-gimnazium.net/admin/
+      interval: 60s
+      scrapeTimeout: 10s
+      relabelings:
+        - action: keep
+          sourceLabels:
+            - __meta_kubernetes_endpointslice_endpoint_conditions_ready
+          regex: "true"
+        - action: replace
+          sourceLabels:
+            - __param_target
+          targetLabel: instance
+        - action: labeldrop
+          regex: pod|container|service|endpoint
+    # The media server. The sitemap is a file on the uploads volume that is not
+    # an upload, so no editor replaces or deletes it.
+    - port: http
+      path: /probe
+      params:
+        module:
+          - https_2xx
+        target:
+          - https://verseghy-gimnazium.net/storage/sitemap.xml
+      interval: 60s
+      scrapeTimeout: 10s
+      relabelings:
+        - action: keep
+          sourceLabels:
+            - __meta_kubernetes_endpointslice_endpoint_conditions_ready
+          regex: "true"
+        - action: replace
+          sourceLabels:
+            - __param_target
+          targetLabel: instance
+        - action: labeldrop
+          regex: pod|container|service|endpoint

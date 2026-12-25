@@ -1,0 +1,16 @@
+# Both ServiceMonitors select this Service by its label
+# (servicemonitor-probes.yaml, servicemonitor-edge.yaml). No Route targets it.
+apiVersion: v1
+kind: Service
+metadata:
+  name: blackbox-exporter
+  labels:
+    app: blackbox-exporter
+spec:
+  selector:
+    app: blackbox-exporter
+  ports:
+    - name: http
+      protocol: TCP
+      port: 9115
+      targetPort: http
