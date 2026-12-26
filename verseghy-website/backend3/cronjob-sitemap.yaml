@@ -1,0 +1,124 @@
+# The public site's sitemap, every day: `task enqueue_sitemap` queues the job
+# that brings /storage/sitemap.xml up to date with the published posts and
+# the visible pages. Every change of one of these queues the same job, so on
+# most days this one finds the file up to date and leaves it alone. It is
+# there for a change whose own job was lost.
+#
+# Until the cut-over import has filled the posts and the pages, the job
+# writes nothing: it logs that it waits for the import, and it succeeds. The
+# old site's file stays as it is.
+#
+# This pod only queues the job, so it mounts no volume: the running backend3
+# pod, which has the uploads volume, does the work, normally within seconds. A
+# run that succeeds here therefore says only that the job is queued. How the
+# job ended is in the log of the backend3 pod and in the job queue table.
+#
+# The image entrypoint is kept and only the arguments are set. The image and
+# the environment are the Deployment's (see the header of deployment.yaml),
+# because the command loads the same configuration.
+#
+# 05:00 Budapest time: the cut-over is planned for an evening, and a run
+# between its import and its go decision would replace the old site's sitemap,
+# which a rollback still needs. If a cut-over may last until 05:00, suspend
+# this CronJob before it. The run is also after the nightly tidy (01:15), so
+# the finished job stays readable until the next night, and outside the hour
+# that a daylight saving change skips or repeats (02:00-03:00).
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: backend3-sitemap
+spec:
+  schedule: "0 5 * * *"
+  timeZone: Europe/Budapest
+  # One run at a time; a run missed by more than ten minutes is skipped, not
+  # piled up.
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 600
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      # The command is idempotent, so a retry is safe.
+      backoffLimit: 2
+      # A run takes under a second, but the deadline counts from the start of
+      # the Job: it also covers scheduling the pod, pulling the image on the
+      # node and the retries, so twice the run time would stop every run. It
+      # stops a hung run.
+      activeDeadlineSeconds: 300
+      template:
+        metadata:
+          # Not app: backend3, so the Service never sends traffic to this pod.
+          labels:
+            app: backend3-sitemap
+          annotations:
+            openshift.io/required-scc: restricted-v2
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          securityContext:
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: backend3
+              image: ghcr.io/verseghy/website_backend3
+              imagePullPolicy: IfNotPresent
+              args:
+                - task
+                - enqueue_sitemap
+              # The same environment as deployment.yaml (see its header).
+              env:
+                - name: LOCO_ENV
+                  value: production
+                - name: HOST
+                  value: https://backend3.microshift.verseghy-gimnazium.net
+                - name: DB_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: backend-secrets
+                      key: postgres-website_backend3-password
+                - name: DATABASE_URL
+                  value: postgres://website_backend3:$(DB_PASSWORD)@postgres.verseghy.svc.cluster.local:5432/verseghy
+                - name: JWT_SECRET
+                  valueFrom:
+                    secretKeyRef:
+                      name: backend-secrets
+                      key: backend3-jwt-secret
+                - name: TOTP_ENCRYPTION_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: backend-secrets
+                      key: backend3-totp-key
+                - name: CONTENT_MAC_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: backend-secrets
+                      key: backend3-content-mac-key
+                - name: IMPORT_SOURCE_DATABASE_URL
+                  valueFrom:
+                    secretKeyRef:
+                      name: backend-secrets
+                      key: import-source-database-url
+                - name: PUBLIC_SITE_URL
+                  value: https://verseghy-gimnazium.net
+                - name: MEDIA_PUBLIC_BASE_URL
+                  value: https://backend.microshift.verseghy-gimnazium.net/storage
+                - name: DB_AUTO_MIGRATE
+                  value: "false"
+                - name: PNG_PRESET_THRESHOLD_PIXELS
+                  value: "6000000"
+              # Measured peak: 7 MiB.
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 16Mi
+                limits:
+                  cpu: 500m
+                  memory: 64Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                    - ALL
+                readOnlyRootFilesystem: true
