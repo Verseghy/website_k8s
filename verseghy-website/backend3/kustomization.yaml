@@ -29,5 +29,5 @@ resources:
   - service.yaml
 images:
   - name: ghcr.io/verseghy/website_backend3
-    newTag: 09b9188148af2336353a0718b813f42c3a3749f1
+    newTag: cf6e5d190c4ed1fa8e8f92532a7a772c2c2fdf47
     newName: ghcr.io/verseghy/website_backend3
