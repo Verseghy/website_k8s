@@ -81,7 +81,7 @@ one says why it holds.
   1. Start one run with
      `oc create job -n verseghy-website-staging --from=cronjob/nightly-rehearsal nightly-rehearsal-$(date -u +%Y%m%d%H%M)`,
      only after `oc get jobs -n verseghy-website-staging` shows every Job
-     there as `Complete` or `Failed`, and not between 04:00 and 06:00
+     there as `Complete` or `Failed`, and not between 03:30 and 06:00
      Budapest time (`TZ=Europe/Budapest date`). A run drops and reloads both
      databases, also under a run that is still going and under
      `backend3-db-migrate`, the PreSync migration of a sync of
