@@ -133,10 +133,10 @@
 #     import a wrong snapshot_at without any error;
 #   - it is written under another name and renamed to this one once it is
 #     complete, so that a run never picks a dump that is still being copied.
-# The copy to staging is not set up yet; the procedure that adds it must
-# produce exactly these files. The backup reads its clock just before
-# mysqldump takes the lock, so a save in that moment makes the import refuse
-# the dump, naming the column; the next dump is then used. Dumps hold
+# The maintainer copies the dumps and the uploads to staging by hand, with a
+# command that produces exactly these files. The backup reads its clock just
+# before mysqldump takes the lock, so a save in that moment makes the import
+# refuse the dump, naming the column; the next dump is then used. Dumps hold
 # personal data (the admin accounts' e-mail addresses and password hashes),
 # and a run loads only the newest, so the first step deletes every file in
 # dumps/ older than 14 days (by modification time), never the dump it loads.
@@ -174,8 +174,9 @@
 # takes no new pod, because it is cordoned or full, the pod stays Pending, and
 # a run that never starts changes no database. After 90 minutes the Job then
 # fails with the reason DeadlineExceeded, and Kubernetes deletes the pod, so
-# such a night leaves no log and no report, only the failed Job:
-#   oc describe job -n verseghy-website-staging <job>
+# such a night leaves no log and no report, only the failed Job. This prints
+# its reason, also when the Job's events are gone:
+#   oc get job -n verseghy-website-staging <job> -o jsonpath='{.status.conditions[*].reason}'
 #
 # Evictions: the hub's descheduler moves pods off busy nodes. It honours
 # prefer-no-eviction (its noEvictionPolicy is Mandatory), so it leaves a
