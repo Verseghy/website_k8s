@@ -18,11 +18,11 @@
 # because the command loads the same configuration.
 #
 # 05:00 Budapest time: the cut-over is planned for an evening, and a run
-# between its import and its go decision would replace the old site's sitemap,
-# which a rollback still needs. If a cut-over may last until 05:00, suspend
-# this CronJob before it. The run is also after the nightly tidy (01:15), so
-# the finished job stays readable until the next night, and outside the hour
-# that a daylight saving change skips or repeats (02:00-03:00).
+# between its import and its first content change would replace the old site's
+# sitemap, which a rollback still needs. If a cut-over may last until 05:00,
+# suspend this CronJob before it. The run is also after the nightly tidy
+# (01:15), so the finished job stays readable until the next night, and outside
+# the hour that a daylight saving change skips or repeats (02:00-03:00).
 apiVersion: batch/v1
 kind: CronJob
 metadata:
