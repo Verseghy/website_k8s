@@ -1,0 +1,45 @@
+# The CA certificate against which Prometheus checks the edge's API server
+# (servicemonitor-edge.yaml). It is public: the server sends it to everyone
+# who connects. A key does not belong in this file.
+#
+# MicroShift on the edge made this CA, kube-apiserver-external-signer. It
+# signs the certificate that the API server shows under its outside names, and
+# it is valid until 2035-09-05. The ca.crt in the account's token Secret
+# (../hub-metrics-reader/secret.yaml) is another CA, which did not sign that
+# certificate.
+#
+# An edge that is built anew has a new CA. Its certificate then replaces this
+# one by pull request, together with the date above. Until that is merged,
+# Prometheus refuses the edge's API server and the alert MetricsTargetDown
+# fires.
+#
+# A plain manifest. The blackbox exporter's ConfigMap is generated, but here
+# the name has to stay: kustomize would add a hash to it and would not
+# change the ServiceMonitor, which names it too. Nothing has to be restarted
+# after a change: the monitoring stack notices the new certificate.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: edge-api-ca
+data:
+  ca.crt: |
+    -----BEGIN CERTIFICATE-----
+    MIIDNzCCAh+gAwIBAgIISKa5drbd92YwDQYJKoZIhvcNAQELBQAwKTEnMCUGA1UE
+    AxMea3ViZS1hcGlzZXJ2ZXItZXh0ZXJuYWwtc2lnbmVyMB4XDTI1MDkwNzE4MDUx
+    N1oXDTM1MDkwNTE4MDUxOFowKTEnMCUGA1UEAxMea3ViZS1hcGlzZXJ2ZXItZXh0
+    ZXJuYWwtc2lnbmVyMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtle/
+    0a252W9VEqZHNhzLP/d9qadAZrIHaxwZ46h62E4vXDtbzwkMx5PtDRlXkxqRMCZL
+    leqgADnursl8msxlJ0+qi8+dyiYf0FQMMl/H6T03/Bq7VozRdYKv4PBficlEaJqf
+    622RWdzGg5j8o1EOqzVazx3SxHhxYuKWwrLVbojByKTSD2/HlVpjfxGXlSJOhkQe
+    wMa64vNWFElkgulKBbyOIJrA9OkCo3Al5+8R7VyY+IvvkXVH8k+uoeCvrFcoHnnB
+    wfLpYIQftZXStnstPIbnQjEi9QOQ/GFOpmqrJx+4UEcjNciGnFL4HwBj8EbKehgG
+    Da9V1rtoRaRc06X61wIDAQABo2MwYTAOBgNVHQ8BAf8EBAMCAqQwDwYDVR0TAQH/
+    BAUwAwEB/zAdBgNVHQ4EFgQU4Ltm3FkP9SexpkvKx/S0NcCFhiIwHwYDVR0jBBgw
+    FoAU4Ltm3FkP9SexpkvKx/S0NcCFhiIwDQYJKoZIhvcNAQELBQADggEBAEVP42n5
+    ZZO6aqfqdMKtoAhpF++8KGep138Bd1vrDbaJ+ShIqsrkx3VmVPMEb+SsPCyIFSbQ
+    teI2MzPxxfmLmnQi3cBgmEp5DuBFADvHViXuH4sCmSQfsR+1iROaIpHfCiNJNe9Z
+    S9KaEGA8oZK2D3sYk2I/Wk8bXfaAA9dIgsVo4LOU6d25wW8HHhQk/3p8llwOKMFY
+    pjofVxbXOhSsDq48TIfMm+rZEzy0ELXiTtV4G56A/VDS9lv23yVbRZzjaFbl03mz
+    q4VR4tQMWSnTSgJGKvL0OJURMX2vKlBVBQqxlIXFOVia+nXJfJAi2oAiGXv3qR0J
+    vrcaEGDT8kjvn3Q=
+    -----END CERTIFICATE-----

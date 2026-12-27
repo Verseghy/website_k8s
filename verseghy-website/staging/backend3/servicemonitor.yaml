@@ -1,0 +1,21 @@
+# Scrapes staging's backend3 as often as ../../hub-monitoring scrapes
+# production's, so that the alert rules are tried on staging too
+# (kustomization.yaml). Prometheus runs on this cluster and asks the pod
+# itself.
+#
+# No AlertmanagerConfig here: staging's alerts show in the hub's console, and
+# go to nobody through this repository. The label that the selector needs
+# comes from a patch in kustomization.yaml.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: backend3
+spec:
+  serviceDiscoveryRole: EndpointSlice
+  selector:
+    matchLabels:
+      app: backend3
+  endpoints:
+    - port: metrics
+      interval: 60s
+      scrapeTimeout: 10s

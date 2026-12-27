@@ -1,0 +1,60 @@
+# Sends the alerts of this namespace (rules/prometheusrule.yaml) through the
+# hub's platform Alertmanager to one Discord channel. Alertmanager takes only
+# alerts with this namespace's label here. The platform's own routes see them
+# too: an alert with severity critical also goes to the platform's receiver
+# for critical alerts, if one is set up there.
+#
+# Alerts are grouped by name, so one message lists every URL or route that an
+# alert fires for. An alert that keeps firing is sent again every 12 hours,
+# and every hour when it is critical.
+apiVersion: monitoring.coreos.com/v1beta1
+kind: AlertmanagerConfig
+metadata:
+  name: discord
+spec:
+  route:
+    receiver: discord
+    groupBy:
+      - alertname
+    groupWait: 30s
+    groupInterval: 5m
+    repeatInterval: 12h
+    routes:
+      - receiver: discord
+        matchers:
+          - name: severity
+            matchType: "="
+            value: critical
+        repeatInterval: 1h
+  inhibitRules:
+    # While backend3's readiness URL is down, its warnings say nothing new and
+    # are held back. Its critical alerts are not.
+    - sourceMatch:
+        - name: alertname
+          matchType: "="
+          value: PublicUrlDown
+        - name: instance
+          matchType: "="
+          value: https://backend3.microshift.verseghy-gimnazium.net/_readiness
+      targetMatch:
+        - name: job
+          matchType: "="
+          value: backend3
+        - name: severity
+          matchType: "="
+          value: warning
+  receivers:
+    - name: discord
+      discordConfigs:
+        - apiURL:
+            name: alerts-discord-webhook
+            key: url
+          sendResolved: true
+          title: >-
+            {{ if eq .Status "firing" }}{{ .CommonLabels.severity | toUpper }}{{ else }}RESOLVED{{ end }}:
+            {{ .GroupLabels.alertname }}
+          message: |-
+            {{ range .Alerts.Firing }}**{{ .Annotations.summary }}**
+            {{ .Annotations.description }}
+            {{ end }}{{ range .Alerts.Resolved }}Resolved: {{ .Annotations.summary }}
+            {{ end }}

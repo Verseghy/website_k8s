@@ -1,0 +1,19 @@
+# The one way in which the blackbox exporter asks a URL
+# (servicemonitor-probes.yaml names this module). A probe succeeds when the
+# URL answers a GET over TLS with a certificate that is valid for its host,
+# and with a 2xx status, the exporter's default.
+modules:
+  https_2xx:
+    prober: http
+    # Below the 10 s scrape timeout, so that a URL that hangs is reported as
+    # down and does not look like an exporter that hangs.
+    timeout: 9s
+    http:
+      method: GET
+      fail_if_not_ssl: true
+      # The probed URLs answer without a redirect. Following one would report
+      # a page that sends its readers elsewhere as up.
+      follow_redirects: false
+      # The exporter prefers IPv6 addresses and does not fall back to IPv4
+      # when one cannot be reached. The site has IPv4 addresses only.
+      preferred_ip_protocol: ip4

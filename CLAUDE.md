@@ -15,9 +15,10 @@ one says why it holds.
   (`verseghy-website/builds/`), Argo CD Image Updater
   (`verseghy-website/image-updater/`), Red Hat Developer Hub with its
   PostgreSQL (`verseghy-website/rhdh/`), `verseghy-website/eso-in-cluster/`,
-  and the LAN-only staging namespace `verseghy-website-staging`
-  (`verseghy-website/staging/`), which reuses the edge's manifests through
-  kustomize.
+  the monitoring of the production site in the namespace `verseghy-monitoring`
+  (`verseghy-website/hub-monitoring/`), and the LAN-only staging namespace
+  `verseghy-website-staging` (`verseghy-website/staging/`), which reuses the
+  edge's manifests through kustomize.
 - **Edge** (destination `verseghy-microshift`): MicroShift. The sites
   (`frontend`, `backend`, `backend2`, `backend2-redis`, `backend3`, `media`,
   `mysql`, `postgres`, `static`, `eso` under `verseghy-website/`),

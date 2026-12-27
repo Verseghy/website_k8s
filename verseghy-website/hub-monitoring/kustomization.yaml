@@ -1,0 +1,51 @@
+# The hub watches the production site on the edge (Application
+# verseghy-website-hub-monitoring, namespace verseghy-monitoring). Nothing of
+# it runs on the edge.
+#
+#   - servicemonitor-probes.yaml: the public URLs, asked from outside through
+#     the blackbox exporter (blackbox-*.yaml);
+#   - servicemonitor-edge.yaml: the metrics ports of backend3, the media
+#     server and PostgreSQL, read through the edge's API server, whose CA is
+#     in configmap-edge-api-ca.yaml;
+#   - rules/: the alerts, which staging uses too;
+#   - alertmanagerconfig.yaml: their way to a Discord channel.
+#
+# OpenShift's own monitoring stack does the work: its Prometheus for
+# user-defined projects scrapes, its Thanos Ruler evaluates the rules and its
+# platform Alertmanager sends the alerts. It takes these objects from every
+# namespace, and keeps each namespace's to itself: a rule sees only the series
+# of its own namespace, and an AlertmanagerConfig routes only the alerts of
+# its own. So everything stays in this one namespace.
+#
+# Two switches of that stack have to be on, enableUserWorkload and
+# alertmanagerMain.enableUserAlertmanagerConfig in the ConfigMap
+# cluster-monitoring-config of openshift-monitoring. How long the metrics are
+# kept is set in user-workload-monitoring-config in
+# openshift-user-workload-monitoring, for every namespace of the hub at once.
+# Both belong to the hub's administrator and not to this repository.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: verseghy-monitoring
+resources:
+  - alertmanagerconfig.yaml
+  - blackbox-deployment.yaml
+  - blackbox-networkpolicy.yaml
+  - blackbox-service.yaml
+  - configmap-edge-api-ca.yaml
+  - externalsecret-discord.yaml
+  - externalsecret-edge-token.yaml
+  - rules
+  - secretstore.yaml
+  - servicemonitor-edge.yaml
+  - servicemonitor-probes.yaml
+configMapGenerator:
+  # The generated name carries a hash of the data, so a changed module rolls
+  # the Deployment.
+  - name: blackbox-exporter
+    files:
+      - blackbox.yml
+generatorOptions:
+  annotations:
+    # The previous ConfigMap stays in the cluster, because auto-sync does not
+    # prune. This keeps it from marking the Application OutOfSync.
+    argocd.argoproj.io/compare-options: IgnoreExtraneous

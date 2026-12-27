@@ -13,9 +13,11 @@
 #     time can mount. The edge has one node, the hub has three, so a patch
 #     below keeps the pods that mount it on the same one;
 #   - a host on the hub's apps domain that only private addresses can reach;
-#   - and one CronJob of staging's own, the nightly rehearsal of the import
+#   - one CronJob of staging's own, the nightly rehearsal of the import
 #     (cronjob-nightly-rehearsal.yaml), which runs the Deployment's image with
-#     the Deployment's environment (the replacements below).
+#     the Deployment's environment (the replacements below);
+#   - and backend3's metrics (servicemonitor.yaml) with production's alert
+#     rules for them (../../hub-monitoring/rules).
 #
 # Everything that ../../backend3 gains later lands here as well, whatever its
 # name: Routes get the staging host and the allowlist below, CronJobs are
@@ -34,8 +36,45 @@ kind: Kustomization
 namespace: verseghy-website-staging
 resources:
   - ../../backend3
+  - ../../hub-monitoring/rules
   - cronjob-nightly-rehearsal.yaml
+  - servicemonitor.yaml
 patches:
+  # Of the alert rules only the group backend3: nothing here probes a URL or
+  # scrapes the other servers, so the rules that also fire on missing metrics
+  # would always fire. Each `test` stops the build when the groups move,
+  # instead of removing another one.
+  - target:
+      kind: PrometheusRule
+      name: verseghy-website
+    patch: |-
+      - op: test
+        path: /spec/groups/3/name
+        value: exporters
+      - op: remove
+        path: /spec/groups/3
+      - op: test
+        path: /spec/groups/1/name
+        value: targets
+      - op: remove
+        path: /spec/groups/1
+      - op: test
+        path: /spec/groups/0/name
+        value: public-urls
+      - op: remove
+        path: /spec/groups/0
+      - op: test
+        path: /spec/groups/0/name
+        value: backend3
+  # The label by which servicemonitor.yaml finds the Service.
+  - target:
+      kind: Service
+      name: backend3
+    patch: |-
+      - op: add
+        path: /metadata/labels
+        value:
+          app: backend3
   # No scheduled tasks of the edge here: they keep the edge's job queue table,
   # sign-in throttle and media trash small. Staging's hold little, and the
   # first two are rebuilt with its database. This drops every CronJob of

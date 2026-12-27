@@ -1,0 +1,21 @@
+# The exporter fetches any URL that a request names, so only the Prometheus
+# for user-defined projects may ask it. kubelet's probes come from the node
+# itself, which the policy does not stop.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: blackbox-exporter
+spec:
+  podSelector:
+    matchLabels:
+      app: blackbox-exporter
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openshift-user-workload-monitoring
+      ports:
+        - protocol: TCP
+          port: http
