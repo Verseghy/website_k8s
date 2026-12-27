@@ -8,9 +8,8 @@
 #
 # Production data lives here: the throwaway MySQL is loaded from production
 # dumps, the uploads volume is a copy of production's, and the rehearsal
-# volume holds the dumps and the nightly rehearsal's import reports. It stays
-# on staging. No Route targets the databases, the copy or the rehearsal
-# volume.
+# volume holds the dumps and the reports of the nightly rehearsal. It stays on
+# staging. No Route targets the databases, the copy or the rehearsal volume.
 #
 # Before the first sync, by hand: the namespace with its Argo CD label
 # (../../applications/staging-data.yaml) and the 1Password token

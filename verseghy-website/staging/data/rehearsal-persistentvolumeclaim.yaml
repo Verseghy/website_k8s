@@ -5,7 +5,7 @@
 #     personal data (the admin accounts' e-mail addresses and password
 #     hashes), so the rehearsal deletes every file there older than 14 days,
 #     apart from the dump it loads;
-#   - reports/: one directory per run with the import's reports, which hold
+#   - reports/: one directory per run with the reports of its steps, which hold
 #     draft content and stay here. The rehearsal deletes runs older than 14
 #     days.
 # Production data, so it stays on staging: no Route, Service or other
@@ -18,7 +18,7 @@
 # uploads copy, which keeps its pods on one node.
 #
 # Size: a gzipped dump is a few MB, and one run's reports some tens of MB at
-# most (report.md holds a diff of every changed body, of about 6 MiB of
+# most (the import writes a diff of every changed body, of about 6 MiB of
 # legacy data). 14 days of both, one dump a day and every run with its
 # retries and hand-started runs, stay well inside 2Gi. CephFS enforces the
 # size as a quota and stores only what is written.
