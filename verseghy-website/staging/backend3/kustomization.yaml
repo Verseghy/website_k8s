@@ -37,9 +37,11 @@ resources:
   - cronjob-nightly-rehearsal.yaml
 patches:
   # No scheduled tasks of the edge here: they keep the edge's job queue table,
-  # sign-in throttle and media trash small. Staging's hold little, and the
-  # first two are rebuilt with its database. This drops every CronJob of
-  # ../../backend3, later ones too, which would otherwise run here with
+  # sign-in throttle and media trash small, bring its sitemap up to date and
+  # measure its uploads volume. Staging's tables and trash hold little, and
+  # the tables are rebuilt with its database. No search engine can reach its
+  # sitemap, and its volume is a copy of the edge's. This drops every CronJob
+  # of ../../backend3, later ones too, which would otherwise run here with
   # production's URLs.
   # Only a CronJob with the label verseghy.net/staging-only, which no
   # manifest of ../../backend3 carries, stays: staging's own.

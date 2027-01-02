@@ -20,7 +20,9 @@ resources:
   - cronjob-jobs-purge.yaml
   - cronjob-jobs-tidy.yaml
   - cronjob-login-throttle-purge.yaml
+  - cronjob-media-storage-scan.yaml
   - cronjob-media-trash-purge.yaml
+  - cronjob-sitemap.yaml
   - deployment.yaml
   - job-db-migrate.yaml
   - route-api-admin.yaml
