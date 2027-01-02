@@ -1,10 +1,13 @@
-# The nightly rehearsal of backend3's import, on staging only. Each run loads
-# the newest production dump into the throwaway MySQL (../data), recreates
-# staging's PostgreSQL database, migrates it, and runs backend3's import_mysql
-# task from that MySQL into it: first as a dry run, then, only after a clean
-# dry run, for real (mode:apply) onto staging's copy of the uploads. The
-# import's reports stay on the rehearsal volume. Production data stays on
-# staging: nothing here sends a dump, a report or a row anywhere else.
+# The nightly rehearsal of the move to backend3, on staging only. Each run
+# loads the newest production dump into the throwaway MySQL (../data),
+# recreates staging's PostgreSQL database, migrates it, and runs backend3's
+# import_mysql task from that MySQL into it: first as a dry run, then, only
+# after a clean dry run, for real (mode:apply) onto staging's copy of the
+# uploads. Then it checks what the import made: the two reports, the seed of
+# the first release, the stored bodies, the public API of staging's backend3
+# and the admin's editor. The reports stay on the rehearsal volume. Production
+# data stays on staging: nothing here sends a dump, a report or a row anywhere
+# else.
 #
 # It lives here, next to backend3, because its backend3 steps must run the
 # image that staging's backend3 Deployment runs: they migrate the database
@@ -14,16 +17,21 @@
 # steps, so every change of the images entry of ../../backend3, by hand or by
 # Image Updater, moves them with the Deployment, and they keep its
 # environment (staging's URLs, staging's keys, LOCO_ENV=production) whatever
-# ../../backend3 adds to it later. The label verseghy.net/staging-only keeps
-# this CronJob out of the patch in kustomization.yaml that drops the
-# CronJobs of ../../backend3.
+# ../../backend3 adds to it later. The image of the editor check is built from
+# the same commit, and its tag follows in the same way. The label
+# verseghy.net/staging-only keeps this CronJob out of the patch in
+# kustomization.yaml that drops the CronJobs of ../../backend3.
 #
 # Argo CD only applies this CronJob: it is no hook, so a sync never runs it.
 # The schedule starts it, and a person can start a run by hand:
 #   oc create job -n verseghy-website-staging --from=cronjob/nightly-rehearsal nightly-rehearsal-$(date -u +%Y%m%d%H%M)
 # concurrencyPolicy covers only the runs that the schedule starts, so first
 # check that no run is active (oc get jobs -n verseghy-website-staging): a
-# second run would drop the databases under the first one.
+# second run would drop the databases under the first one. A run may take 90
+# minutes, so start none from 03:30 Budapest time until the run of 05:00 has
+# ended. In the daytime, tell whoever uses staging: a run throws away every
+# edit made there, and staging's backend3 is unready for about a minute and
+# then empty until the apply has committed.
 #
 # While a run is active, merge no change of the backend3 image
 # (../../backend3) and do not sync verseghy-website-staging-backend3. The
@@ -33,19 +41,25 @@
 # run's migrate then refuses a database that the newer image has migrated,
 # and the night fails, or the run migrates the new database with the older
 # image under staging's backend3 pods of the newer one. If a sync did run
-# during a run, start the rehearsal again once the sync has finished.
+# during a run, start the rehearsal again once the sync has finished. Edit
+# nothing on staging meanwhile either: the last steps judge what they find.
 #
-# The steps, in this order. Each is an init container, and the apply is the
-# main container, so a step starts only when every step before it has exited
-# 0; a step that fails fails the pod, and no later step runs. Inside a step,
-# the scripts stop at the first failing command (set -euo pipefail), the
+# The steps. The first five prepare the database, each for the next one, so
+# they are init containers: a step starts only when every step before it has
+# exited 0, and when one fails, no later step runs, because it would work on
+# something wrong. The other six are the pod's main containers, side by side:
+# none works on another's result, except that smoke waits for seed and
+# editor-check for export, so one that fails hides no other, and one night
+# tells as much as it can. The Job fails when any step has failed. Inside a
+# step, the scripts stop at the first failing command (set -euo pipefail), the
 # mysql client at the first failing statement, psql at the first failing
 # command (ON_ERROR_STOP):
-#   1. load-dump: picks the newest dump, deletes the dumps older than 14 days
-#      apart from that one, checks it, then drops the throwaway MySQL's
-#      verseghy database and loads the dump into it, as backend3_import, the
-#      account that the import reads with. Without a usable dump it stops
-#      before it changes either database.
+#   1. load-dump: tidies the reports of earlier runs ("The reports" below),
+#      picks the newest dump, deletes the dumps older than 14 days apart from
+#      that one, checks it, then drops the throwaway MySQL's verseghy
+#      database and loads the dump into it, as backend3_import, the account
+#      that the import reads with. Without a usable dump it stops before it
+#      changes either database.
 #   2. recreate-database: drops staging's PostgreSQL database verseghy (WITH
 #      (FORCE) ends the connections of staging's backend3) and creates it
 #      again as 10-roles.sh of ../../postgres does. This step needs the
@@ -62,19 +76,50 @@
 #      it. Staging's backend3 keeps running through the whole run without a
 #      restart: its connection pools test a connection before they hand it
 #      out, so they replace the ones that the drop ended, and it is ready
-#      again once this step has finished. So a night that ends at the dry
-#      run, as every night does until the resolution file covers every
-#      defect, also leaves it ready.
+#      again at the first readiness probe after this step (every 10 seconds).
+#      So a night that ends at the dry run also leaves it ready.
 #   4. dry-run: import_mysql mode:dry-run, with the uploads copy mounted
 #      read-only. It exits non-zero when it finds any defect, refusal or
-#      constraint failure, after listing every one in its report, so until
-#      the resolution file in the image covers every defect, the runs end
-#      here, by design.
+#      constraint failure, after listing every one in its report. So a night
+#      ends here, before it writes a row, while the resolution file in the
+#      image does not cover every defect of the dump.
 #   5. apply: import_mysql mode:apply into the same database, which the dry
 #      run rolled back, writing the inline images it extracts into the
 #      uploads copy (only files that are not there yet).
+#   6. compare: compare_import_reports on the reports of dry-run and apply. It
+#      passes only when they are equal, so when the apply did what the dry run
+#      had shown. It reads their summary.json alone, so the file that seed
+#      adds beside one does not disturb it.
+#   7. seed: seed_release1 writes what the first release needs and no dump
+#      holds: the partner banners, with their pictures in the uploads copy,
+#      the site settings and one Diáktoll issue.
+#   8. normalise: content_normalize as a dry run. It passes only when backend3
+#      would leave the stored body of every post and page as it is.
+#   9. smoke: smoke_public_api asks staging's backend3 through its Service for
+#      everything that the public API serves, about 1,900 requests, one at a
+#      time. Staging's backend3 has been ready since shortly after migrate,
+#      both imports ago. If it is not ready now, its Service has no endpoint,
+#      and the suite fails at its first check, at once.
+#  10. export: export_rich_text_bodies writes the stored body of every post and
+#      page, drafts and the trash included, into a volume in memory.
+#  11. editor-check: loads each of these bodies into the admin's editor and
+#      compares what the editor returns. It exits 0 when every body comes back
+#      byte for byte, 20 when one does not (its log names the records by table
+#      and id), 21 when it has no result, for example because export failed,
+#      and 137 when it was killed, for its memory when the reason is OOMKilled.
 # The import refuses a database whose import tables hold a row, which is why
 # every run starts from the dump and an empty database.
+#
+# The morning after: the status of the run's pod shows every step in one
+# place. This prints a line for each:
+#   oc get jobs -n verseghy-website-staging
+#   oc get pods -n verseghy-website-staging -l batch.kubernetes.io/job-name=<job> -o jsonpath="{range .items[*]}{.metadata.name}{'\n'}{range .status['initContainerStatuses','containerStatuses'][*]}{.name}{' '}{.state.*.reason}{' '}{.state.*.exitCode}{'\n'}{end}{end}"
+# "Completed 0" is a step that passed, any other number one that failed, and
+# "PodInitializing" one that did not run. "ContainerStatusUnknown 137" is one
+# whose image could not be pulled before the pod's time was over. The log of a
+# failed step says why:
+#   oc logs -n verseghy-website-staging job/<job> -c <step>
+# Nothing here sends an alert for a failed night.
 #
 # The dumps: the rehearsal volume (rehearsal-pv-claim, ../data) holds them in
 # dumps/. This job requires of each file there:
@@ -88,10 +133,10 @@
 #     import a wrong snapshot_at without any error;
 #   - it is written under another name and renamed to this one once it is
 #     complete, so that a run never picks a dump that is still being copied.
-# The copy to staging is not set up yet; the procedure that adds it must
-# produce exactly these files. The backup reads its clock just before
-# mysqldump takes the lock, so a save in that moment makes the import refuse
-# the dump, naming the column; the next dump is then used. Dumps hold
+# The maintainer copies the dumps and the uploads to staging by hand, with a
+# command that produces exactly these files. The backup reads its clock just
+# before mysqldump takes the lock, so a save in that moment makes the import
+# refuse the dump, naming the column; the next dump is then used. Dumps hold
 # personal data (the admin accounts' e-mail addresses and password hashes),
 # and a run loads only the newest, so the first step deletes every file in
 # dumps/ older than 14 days (by modification time), never the dump it loads.
@@ -106,16 +151,20 @@
 # copy.
 #
 # The reports: each run writes reports/<UTC start>-<pod name>/ on the
-# rehearsal volume, with the dump's name in the file dump and the import's
-# report of each mode in dry-run/ and apply/ (report.md, signoff.md,
-# summary.json, all mode 0600; summary.json comes last, so a directory with
-# one holds a whole report). The first step deletes the runs older than 14
-# days. Each import step also prints its summary.json to its log, so a run is
-# read from the Job's status and logs:
-#   oc get job -n verseghy-website-staging <job>
-#   oc logs -n verseghy-website-staging job/<job> -c dry-run    (or -c apply, -c load-dump)
-# report.md holds draft content: it stays on the volume, and is read in a pod
-# that mounts the claim.
+# rehearsal volume, with the dump's name in the file dump and a directory for
+# each step that writes a report, with mode 0600 for its files: dry-run/ and
+# apply/ (report.md, signoff.md, summary.json, posts.diff, pages.diff, and in
+# apply/ the seed's release1-seed.json), content-normalize/ (also the old text
+# and a diff of each body that it would change) and smoke/. A step writes its
+# summary.json last, so a directory with one holds a whole report. The two
+# import steps also print theirs to their log. Each run begins with deleting
+# the reports of the runs older than 14 days.
+# The reports hold draft content: they stay on the volume, and are read in a
+# pod that mounts the claim. posts.diff and pages.diff show whole bodies, and
+# only whoever examines the import needs them, so they are not part of the
+# reports that are kept: nobody copies them, and the next run deletes them
+# before it looks for a dump. A run over the same dump writes the same ones
+# again.
 #
 # Where it runs: the uploads copy is a ReadWriteOnce volume, which one node at
 # a time can mount. So the pod runs on the node of staging's backend3, and
@@ -123,29 +172,27 @@
 # verseghy.net/mounts-uploads and the affinity below;
 # ../data/uploads-persistentvolumeclaim.yaml has the rule). When that node
 # takes no new pod, because it is cordoned or full, the pod stays Pending, and
-# a run that never starts changes no database. The hour of
-# activeDeadlineSeconds counts this wait: when it is over, the Job fails with
-# the reason DeadlineExceeded, and Kubernetes deletes the pod. Such a night
-# leaves no log and no report, only the failed Job:
-#   oc get jobs -n verseghy-website-staging             (Failed)
-#   oc describe job -n verseghy-website-staging <job>   (DeadlineExceeded)
-# Nothing here sends an alert for a failed night, this one included.
+# a run that never starts changes no database. After 90 minutes the Job then
+# fails with the reason DeadlineExceeded, and Kubernetes deletes the pod, so
+# such a night leaves no log and no report, only the failed Job. This prints
+# its reason, also when the Job's events are gone:
+#   oc get job -n verseghy-website-staging <job> -o jsonpath='{.status.conditions[*].reason}'
 #
 # Evictions: the hub's descheduler moves pods off busy nodes. It honours
 # prefer-no-eviction (its noEvictionPolicy is Mandatory), so it leaves a
 # running rehearsal alone (the annotation below), as it leaves the staging
-# databases (../data/kustomization.yaml). A node drain or a preemption still
-# ends a pod: the podFailurePolicy below then starts the run again from the
-# first step, without counting a failure, once the old pod has stopped.
-# Starting again from the beginning is what makes a cut-off run safe: the
-# load drops and reloads the whole MySQL database, the PostgreSQL database is
-# dropped and created again, each import runs in one transaction, which a
-# lost connection rolls back, an apply accepts the inline images that an
-# earlier apply wrote when their bytes are equal, and each attempt writes its
-# reports into a new directory.
+# databases (../data/kustomization.yaml). A node drain, a preemption or a node
+# that runs out of memory still ends a pod: the podFailurePolicy below then
+# starts the run again from the first step, without counting a failure, once
+# the old pod has stopped. Starting again from the beginning is what makes a
+# cut-off run safe: the load drops and reloads the whole MySQL database, the
+# PostgreSQL database is dropped and created again, each import and the seed
+# run in one transaction, which a lost connection rolls back, an apply and a
+# seed accept the pictures that an earlier one wrote when their bytes are
+# equal, and each attempt writes its reports into a new directory.
 #
 # Security: restricted-v2 with the namespace's arbitrary UID and read-only
-# root file systems; all three images run as any UID. Every pod of the
+# root file systems; all four images run as any UID. Every pod of the
 # namespace gets the same UID, so the reports (mode 0600) can be read by the
 # next run and by any pod that mounts the claim. No step calls the API, so
 # the pod mounts no API token.
@@ -178,9 +225,9 @@ spec:
   jobTemplate:
     spec:
       # No retry after a failure: what fails a step is the dump, the
-      # resolution file, the data or a database that is down, and a second
-      # attempt would fail the same way and only add a report. The night
-      # stays red, and a person starts it again once the cause is fixed.
+      # resolution file, the data, the image or a server that is down, and a
+      # second attempt would fail the same way and only add a report. The
+      # night stays red, and a person starts it again once the cause is fixed.
       # Disruptions are the exception (podFailurePolicy).
       backoffLimit: 0
       # The pod of a disruption (an eviction, a node drain, a preemption;
@@ -197,12 +244,24 @@ spec:
       # value allowed with a podFailurePolicy, written out here because the
       # run depends on it.
       podReplacementPolicy: Failed
-      # A run takes minutes: the data is about 6 MiB, and the image pulls of
-      # a node's first run take longest. The hour bounds a run that hangs,
-      # also across restarts after disruptions, well before the working day.
-      # It is set on the Job, not on the pod, because only the Job's counts
-      # the time that a pod waits for its node ("Where it runs" above).
-      activeDeadlineSeconds: 3600
+      # A healthy night should take about ten minutes, by the application's
+      # own measurements; none has run on staging yet. A slow one takes at
+      # most about an hour:
+      #   - 10 minutes for the image pulls; the largest is the editor
+      #     check's, about 94 MB, of which a new commit changes little;
+      #   - 5 minutes for load-dump, recreate-database and migrate;
+      #   - 10 minutes for the two imports;
+      #   - then the steps side by side, of which the longest counts: smoke,
+      #     which may take 30 minutes, or editor-check, 4 minutes and up to
+      #     10 more for each body over which the editor hangs.
+      # Two limits end a run that takes longer. The pod's own, 75 minutes from
+      # its start (activeDeadlineSeconds in its spec below), keeps the pod with
+      # its logs and the status of every step. This one, 90 minutes, is the
+      # Job's: it also counts the time that a pod waits for its node ("Where
+      # it runs" above) and a start from the beginning after a disruption, and
+      # it deletes the pod. So a run ends before the working day: at 06:30, or
+      # at 07:30 when the schedule started it an hour late.
+      activeDeadlineSeconds: 5400
       template:
         metadata:
           # Not app: backend3, so the Service never sends traffic to this pod.
@@ -218,6 +277,11 @@ spec:
           # A failed step fails the pod (required by podFailurePolicy); the
           # pod stays, with its logs, for diagnosis.
           restartPolicy: Never
+          # Shorter than the Job's limit, which would delete the pod. It ends
+          # a step that hangs, or the wait for an image that cannot be pulled,
+          # which the kubelet otherwise repeats without an end: the editor
+          # check's is built after the server's, so it can be missing.
+          activeDeadlineSeconds: 4500
           # No step calls the API, so no container gets a token.
           automountServiceAccountToken: false
           enableServiceLinks: false
@@ -252,6 +316,16 @@ spec:
                 - |
                   set -euo pipefail
                   shopt -s nullglob
+                  # The runs older than 14 days, and the import's .diff files
+                  # of every earlier run ("The reports" above). First, because
+                  # this step can stop below. Not fatal: a report that cannot
+                  # be deleted does not stop the rehearsal.
+                  mkdir -p /rehearsal/reports
+                  find /rehearsal/reports -mindepth 1 -maxdepth 1 -type d -mtime +14 -exec rm -rf -- {} + \
+                    || echo "warning: some reports older than 14 days could not be deleted" >&2
+                  find /rehearsal/reports -mindepth 3 -maxdepth 3 -type f \( -path '*/dry-run/*.diff' -o -path '*/apply/*.diff' \) -delete \
+                    || echo "warning: some .diff files of earlier runs could not be deleted; they show whole bodies, drafts included, so delete them by hand" >&2
+
                   # The newest dump: the names sort by their time.
                   dumps=(/rehearsal/dumps/verseghy-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z.sql.gz)
                   if (( ${#dumps[@]} == 0 )); then
@@ -267,7 +341,7 @@ spec:
                   # The dumps older than 14 days, and any other file there
                   # that old (an abandoned copy), but never the dump of this
                   # run, even when it is that old. Not fatal, like the report
-                  # clean-up below.
+                  # clean-up above.
                   find /rehearsal/dumps -mindepth 1 -maxdepth 1 -type f -mtime +14 ! -name "$name" -delete \
                     || echo "warning: some files older than 14 days in /rehearsal/dumps could not be deleted" >&2
 
@@ -287,12 +361,6 @@ spec:
                     echo "error: $name must switch to the verseghy database and to no other (found: ${uses:-no USE statement}); it must hold only the backup dump's header and its verseghy section. No database was changed." >&2
                     exit 1
                   fi
-
-                  # Runs older than 14 days. Not fatal: a report that cannot
-                  # be deleted does not stop the rehearsal.
-                  mkdir -p /rehearsal/reports
-                  find /rehearsal/reports -mindepth 1 -maxdepth 1 -type d -mtime +14 -exec rm -rf -- {} + \
-                    || echo "warning: some reports older than 14 days could not be deleted" >&2
 
                   # This run's report directory, and what the import steps
                   # need from this step.
@@ -456,10 +524,12 @@ spec:
                   exit "$status"
                 - import
                 - dry-run
-              # Not measured on real data yet: the task holds the whole
-              # source (about 6 MiB) and its target rows in memory. Read the
-              # peak from the first runs and set the request to it; the limit
-              # leaves room until then. The same in both import steps.
+              # The task holds the whole source (about 6 MiB) and its target
+              # rows in memory. Its peak was about 190 MiB in the application's
+              # tests, with made-up rows in production's numbers. No dump has
+              # been imported on staging yet: when one has, compare its peak
+              # with that. The limit leaves room for a source that has grown.
+              # The same in both import steps.
               resources:
                 requests:
                   cpu: 100m
@@ -478,15 +548,12 @@ spec:
                   mountPath: /rehearsal
                 - name: run
                   mountPath: /run/nightly
-                - name: tmp
-                  mountPath: /tmp
                 # The uploads copy where backend3 mounts it, read-only: a dry
                 # run only reads it, to check that the files its rows name
                 # exist, and cannot write into it.
                 - name: uploads
                   mountPath: /data
                   readOnly: true
-          containers:
             - name: apply
               # As dry-run, with mode:apply and the uploads copy writable.
               # Keep the script equal to dry-run's.
@@ -534,10 +601,269 @@ spec:
                   mountPath: /rehearsal
                 - name: run
                   mountPath: /run/nightly
-                - name: tmp
-                  mountPath: /tmp
                 - name: uploads
                   mountPath: /data
+          # The checks, side by side ("The steps" above). Kubernetes starts
+          # them in this order and pulls each one's image first, so the editor
+          # check, whose image is new on the node, comes last and holds up
+          # nothing. The image and the environment of the backend3 steps are
+          # the Deployment's (kustomization.yaml).
+          #
+          # The requests: the scheduler takes the higher of the largest request
+          # of an init container (128Mi of memory, 100m of CPU) and the sum
+          # over the main containers (672Mi, of which editor-check has 512Mi,
+          # and 280m). So this pod reserves 672Mi and 280m from its start to
+          # its end, on the node of staging's backend3, and stays Pending while
+          # that node does not have them free. The limits are not reserved. On
+          # a node that runs out of memory, the kubelet evicts first the pods
+          # that use more than their request, so also this one while a large
+          # body is in the editor; the run then starts again.
+          containers:
+            - name: compare
+              image: ghcr.io/verseghy/website_backend3
+              imagePullPolicy: IfNotPresent
+              command:
+                - bash
+                - -c
+              args:
+                - |
+                  set -euo pipefail
+                  run=$(< /run/nightly/report-dir)
+                  exec /app/backend3-cli task compare_import_reports "a:$run/dry-run" "b:$run/apply"
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 32Mi
+                limits:
+                  cpu: 500m
+                  memory: 256Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                    - ALL
+                readOnlyRootFilesystem: true
+              volumeMounts:
+                - name: rehearsal
+                  mountPath: /rehearsal
+                  readOnly: true
+                - name: run
+                  mountPath: /run/nightly
+                  readOnly: true
+            - name: seed
+              image: ghcr.io/verseghy/website_backend3
+              imagePullPolicy: IfNotPresent
+              command:
+                - bash
+                - -c
+              args:
+                - |
+                  set -euo pipefail
+                  # smoke waits for this file, however this step ends.
+                  trap ': > /run/nightly/seed-ended' EXIT
+                  report="$(< /run/nightly/report-dir)/apply"
+                  /app/backend3-cli task seed_release1 "report:$report"
+                  # The task also exits 0 when it did not run.
+                  if [[ ! -f $report/release1-seed.json ]]; then
+                    echo "error: seed_release1 wrote no release1-seed.json, so it did not run: another seed_release1 run held the task lock. Let that run end, then start this CronJob again." >&2
+                    exit 1
+                  fi
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 32Mi
+                limits:
+                  cpu: 500m
+                  memory: 256Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                    - ALL
+                readOnlyRootFilesystem: true
+              volumeMounts:
+                - name: rehearsal
+                  mountPath: /rehearsal
+                - name: run
+                  mountPath: /run/nightly
+                # Writable: the seed adds its pictures.
+                - name: uploads
+                  mountPath: /data
+            - name: normalise
+              image: ghcr.io/verseghy/website_backend3
+              imagePullPolicy: IfNotPresent
+              command:
+                - bash
+                - -c
+              args:
+                # The task exits non-zero for a body that it refuses, but 0
+                # for one that it would change or skip, and when it did not
+                # run. So the script also reads the totals in summary.json,
+                # which the task writes one member a line; the image has no
+                # jq. All eight counts have to be there and 0, so a file of
+                # another form fails too.
+                - |
+                  set -euo pipefail
+                  report="$(< /run/nightly/report-dir)/content-normalize"
+                  /app/backend3-cli task content_normalize "report:$report"
+                  if [[ ! -f $report/summary.json ]]; then
+                    echo "error: content_normalize wrote no report, so it did not run: another content_normalize run held the task lock. Let that run end, then start this CronJob again." >&2
+                    exit 1
+                  fi
+                  complete=no zeros=0
+                  while IFS= read -r line; do
+                    case $line in
+                      '  "complete": true,') complete=yes ;;
+                      # The totals begin here: nothing above them counts.
+                      '  "totals": {') zeros=0 ;;
+                    esac
+                    if [[ $line =~ ^\ {6}\"(retag|rewrite|refused|skipped)\":\ 0,?$ ]]; then
+                      zeros=$(( zeros + 1 ))
+                    fi
+                  done < "$report/summary.json"
+                  if [[ $complete != yes ]] || (( zeros != 8 )); then
+                    echo "error: content_normalize did not find every body as it would store it: $report/summary.json must say \"complete\": true, and 0 for retag, rewrite, refused and skipped, for posts and for pages. Its rows name the records." >&2
+                    exit 1
+                  fi
+                  echo "every stored body is as content_normalize would store it"
+              resources:
+                requests:
+                  cpu: 100m
+                  memory: 32Mi
+                limits:
+                  cpu: "1"
+                  memory: 1Gi
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                    - ALL
+                readOnlyRootFilesystem: true
+              volumeMounts:
+                - name: rehearsal
+                  mountPath: /rehearsal
+                - name: run
+                  mountPath: /run/nightly
+                  readOnly: true
+            - name: smoke
+              image: ghcr.io/verseghy/website_backend3
+              imagePullPolicy: IfNotPresent
+              command:
+                - bash
+                - -c
+              args:
+                # The Service answers http inside the cluster. The addresses of
+                # pictures and files in the answers have to start with the
+                # MEDIA_PUBLIC_BASE_URL that staging's backend3 is configured
+                # with, which this container has too.
+                - |
+                  set -euo pipefail
+                  # The seed takes seconds. The wait ends after five minutes in
+                  # any case, because a seed that was killed leaves no file.
+                  until [[ -e /run/nightly/seed-ended ]] || (( SECONDS >= 300 )); do
+                    sleep 1
+                  done
+                  exec /app/backend3-cli task smoke_public_api \
+                    base_url:http://backend3.verseghy-website-staging.svc.cluster.local \
+                    "media_base_url:$MEDIA_PUBLIC_BASE_URL" \
+                    "report:$(< /run/nightly/report-dir)/smoke"
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 32Mi
+                limits:
+                  cpu: 500m
+                  memory: 256Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                    - ALL
+                readOnlyRootFilesystem: true
+              volumeMounts:
+                - name: rehearsal
+                  mountPath: /rehearsal
+                - name: run
+                  mountPath: /run/nightly
+                  readOnly: true
+            - name: export
+              image: ghcr.io/verseghy/website_backend3
+              imagePullPolicy: IfNotPresent
+              command:
+                - bash
+                - -c
+              args:
+                - |
+                  set -euo pipefail
+                  # editor-check waits for this file, however this step ends.
+                  trap ': > /run/nightly/export-ended' EXIT
+                  /app/backend3-cli task export_rich_text_bodies dir:/export
+                  # The task also exits 0 when it did not run.
+                  if [[ ! -f /export/bodies.jsonl ]]; then
+                    echo "error: export_rich_text_bodies wrote no bodies.jsonl, so it did not run: another export_rich_text_bodies run held the task lock. Let that run end, then start this CronJob again." >&2
+                    exit 1
+                  fi
+              # The limit also covers the file, which is in memory.
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 32Mi
+                limits:
+                  cpu: 500m
+                  memory: 256Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                    - ALL
+                readOnlyRootFilesystem: true
+              volumeMounts:
+                - name: run
+                  mountPath: /run/nightly
+                - name: bodies
+                  mountPath: /export
+            - name: editor-check
+              # The tag is editor-check-<the tag of backend3's image>
+              # (kustomization.yaml): the pipeline that builds that image
+              # builds this one after it, from the same commit. The program
+              # needs no setting and no secret, so it gets none.
+              image: ghcr.io/verseghy/website_backend3:editor-check-COMMIT
+              imagePullPolicy: IfNotPresent
+              command:
+                - bash
+                - -c
+              args:
+                # The image's own entrypoint, after the wait. Without a whole
+                # export the program exits 21.
+                - |
+                  set -euo pipefail
+                  until [[ -e /run/nightly/export-ended ]] || (( SECONDS >= 300 )); do
+                    sleep 1
+                  done
+                  exec /usr/bin/node /app/editor-corpus.mjs /export
+              # One body of 6 MB took 1.9 GB in the application's measurement.
+              # Under a lower limit the container can be killed (exit code
+              # 137) before it has said which body fails.
+              resources:
+                requests:
+                  cpu: 100m
+                  memory: 512Mi
+                limits:
+                  cpu: "1"
+                  memory: 3Gi
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                    - ALL
+                readOnlyRootFilesystem: true
+              volumeMounts:
+                - name: run
+                  mountPath: /run/nightly
+                  readOnly: true
+                - name: bodies
+                  mountPath: /export
+                  readOnly: true
           volumes:
             # Dumps in, reports out (../data/rehearsal-persistentvolumeclaim.yaml).
             - name: rehearsal
@@ -549,14 +875,17 @@ spec:
             - name: uploads
               persistentVolumeClaim:
                 claimName: backend-pv-claim
-            # What load-dump hands to the import steps: two short lines.
+            # What the steps tell each other: two short lines from load-dump,
+            # and the empty files that say that seed and export have ended.
             - name: run
               emptyDir:
                 sizeLimit: 1Mi
-            # Scratch space of the import steps, which run without TMPDIR: a
-            # dry run puts the inline images it extracts into a temporary
-            # directory instead of the uploads copy. The legacy data is about
-            # 6 MiB.
-            - name: tmp
+            # The exported bodies, drafts and the trash included, which must
+            # not stay behind, however the run ends. In memory they never
+            # reach a disk. The kubelet deletes the volume once the pod's
+            # containers have ended, also while the pod is kept for its logs,
+            # and with it a file of a killed step. The bodies are a few MiB.
+            - name: bodies
               emptyDir:
-                sizeLimit: 256Mi
+                medium: Memory
+                sizeLimit: 64Mi

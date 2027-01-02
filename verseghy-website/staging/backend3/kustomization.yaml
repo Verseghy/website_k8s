@@ -13,9 +13,10 @@
 #     time can mount. The edge has one node, the hub has three, so a patch
 #     below keeps the pods that mount it on the same one;
 #   - a host on the hub's apps domain that only private addresses can reach;
-#   - and one CronJob of staging's own, the nightly rehearsal of the import
-#     (cronjob-nightly-rehearsal.yaml), which runs the Deployment's image with
-#     the Deployment's environment (the replacements below).
+#   - and one CronJob of staging's own, the nightly rehearsal of the move to
+#     backend3 (cronjob-nightly-rehearsal.yaml). Its backend3 steps run the
+#     Deployment's image with the Deployment's environment, and its editor
+#     check an image of the same commit (the replacements below).
 #
 # Everything that ../../backend3 gains later lands here as well, whatever its
 # name: Routes get the staging host and the allowlist below, CronJobs are
@@ -129,6 +130,12 @@ patches:
 # so they are staging's environment.yaml values. A Deployment or container
 # renamed in ../../backend3 fails the build here instead of leaving the
 # steps on another image.
+#
+# The editor check runs an image that backend3's pipeline builds from the same
+# commit and pushes as editor-check-<the server's tag>, so the last replacement
+# copies the tag alone. It has no images entry here, which would set a tag of
+# its own, and Image Updater never takes it for a tag of the server: it allows
+# only tags of 40 hexadecimal digits (../../image-updater/imageupdater.yaml).
 replacements:
   - source:
       kind: Deployment
@@ -141,7 +148,12 @@ replacements:
         fieldPaths:
           - spec.jobTemplate.spec.template.spec.initContainers.[name=migrate].image
           - spec.jobTemplate.spec.template.spec.initContainers.[name=dry-run].image
-          - spec.jobTemplate.spec.template.spec.containers.[name=apply].image
+          - spec.jobTemplate.spec.template.spec.initContainers.[name=apply].image
+          - spec.jobTemplate.spec.template.spec.containers.[name=compare].image
+          - spec.jobTemplate.spec.template.spec.containers.[name=seed].image
+          - spec.jobTemplate.spec.template.spec.containers.[name=normalise].image
+          - spec.jobTemplate.spec.template.spec.containers.[name=smoke].image
+          - spec.jobTemplate.spec.template.spec.containers.[name=export].image
   - source:
       kind: Deployment
       name: backend3
@@ -153,9 +165,32 @@ replacements:
         fieldPaths:
           - spec.jobTemplate.spec.template.spec.initContainers.[name=migrate].env
           - spec.jobTemplate.spec.template.spec.initContainers.[name=dry-run].env
-          - spec.jobTemplate.spec.template.spec.containers.[name=apply].env
+          - spec.jobTemplate.spec.template.spec.initContainers.[name=apply].env
+          - spec.jobTemplate.spec.template.spec.containers.[name=compare].env
+          - spec.jobTemplate.spec.template.spec.containers.[name=seed].env
+          - spec.jobTemplate.spec.template.spec.containers.[name=normalise].env
+          - spec.jobTemplate.spec.template.spec.containers.[name=smoke].env
+          - spec.jobTemplate.spec.template.spec.containers.[name=export].env
         options:
           create: true
+  # The text after the colon of the server's image, into the third part of
+  # website_backend3:editor-check-COMMIT.
+  - source:
+      kind: Deployment
+      name: backend3
+      fieldPath: spec.template.spec.containers.[name=backend3].image
+      options:
+        delimiter: ":"
+        index: 1
+    targets:
+      - select:
+          kind: CronJob
+          name: nightly-rehearsal
+        fieldPaths:
+          - spec.jobTemplate.spec.template.spec.containers.[name=editor-check].image
+        options:
+          delimiter: "-"
+          index: 2
 # The clients of the rehearsal's first two steps: mysql loads the dump into
 # the throwaway MySQL 8.4 (../data), psql recreates the database on
 # PostgreSQL 18 (../../postgres). Nothing else here uses either image. Each
